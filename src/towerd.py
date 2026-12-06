@@ -71,6 +71,15 @@ LOG_FILE = os.path.join(CONFIG_DIR, "daemon.log")
 
 CLAUDE_PROJECTS = os.path.join(HOME, ".claude", "projects")
 CLAUDE_SETTINGS = os.path.join(HOME, ".claude", "settings.json")
+# OpenAI Codex (CLI and desktop app) keeps one rollout JSONL per thread here.
+# Tower only ever reads it (see CodexWatcher); nothing under ~/.codex is changed.
+CODEX_HOME = os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex")
+CODEX_SESSIONS = os.path.join(CODEX_HOME, "sessions")
+CODEX_INDEX = os.path.join(CODEX_HOME, "session_index.jsonl")
+CODEX_ACTIVE_S = 900.0          # a rollout idle longer than this is history
+CODEX_TICK_S = 1.5
+CODEX_BOOT_BYTES = 768 * 1024   # tail read to learn a thread's current turn
+CODEX_FRESH_DONE_S = 120.0      # a turn that ended this recently still shows done
 SETTINGS_BAK = CLAUDE_SETTINGS + ".tower.bak"
 # Tower's own `claude -p /usage` probes run with cwd=CONFIG_DIR, so Claude Code
 # files them under projects/<CONFIG_DIR with every non-alphanumeric char → "-">
@@ -114,6 +123,12 @@ LEGACY_SETTINGS_BAKS = [CLAUDE_SETTINGS + ".corral.bak",
 PROXY_PORT = int(os.environ.get("TOWER_PORT",
                                 os.environ.get("CORRAL_PORT", "8888")))
 CLAUDE_HOST_HINTS = ("anthropic", "claude.ai", "claude.com")
+# Codex (the ChatGPT desktop app's agent, or the codex CLI) talks to OpenAI.
+# These hosts are policed like Claude's, but only for processes that were
+# launched through the guard (see open_codex): same country gate, no Anthropic
+# path check (that probe says nothing about OpenAI's edge).
+OPENAI_HOST_HINTS = ("openai.com", "chatgpt.com", "oaistatic.com",
+                     "oaiusercontent.com")
 
 PMSET = "/usr/bin/pmset"
 TASKPOLICY = "/usr/sbin/taskpolicy"
@@ -194,6 +209,11 @@ def _os_replace(src, dst):
 def is_claude_host(host):
     h = (host or "").lower()
     return any(hint in h for hint in CLAUDE_HOST_HINTS)
+
+
+def is_openai_host(host):
+    h = (host or "").lower().rstrip(".")
+    return any(h == hint or h.endswith("." + hint) for hint in OPENAI_HOST_HINTS)
 
 
 def bind_free(preferred, host="127.0.0.1", span=20):
@@ -383,7 +403,17 @@ class State:
         m = self._geo_ok_mono
         return m is not None and (time.monotonic() - m) <= GEO_MAX_AGE
 
-    def should_block(self, claude):
+    def codex_allowed(self):
+        """Fail-closed gate for Codex's OpenAI traffic: allowed ONLY while the
+        location is affirmatively confirmed inside the target country (fresh
+        within GEO_MAX_AGE). Unlike claude_allowed it ignores the Anthropic
+        path probes — they describe a different edge."""
+        if not (self.status == "OK" and self.country_cc == self.target_cc):
+            return False
+        m = self._geo_ok_mono
+        return m is not None and (time.monotonic() - m) <= GEO_MAX_AGE
+
+    def should_block(self, claude, codex=False):
         # enforce off, or the user turned routing off: the proxy is a pass-through.
         # A pinned session (still holding our HTTPS_PROXY env) then behaves exactly
         # like a direct, unrouted connection — off means off, not stuck-gated.
@@ -391,12 +421,14 @@ class State:
             return False
         # Non-Claude traffic passes untouched unless block_all is set — we only
         # ever police Claude Code's own requests.
+        if codex and not claude:
+            return not self.codex_allowed()
         if not claude and not self.block_all:
             return False
         # Fail-closed: block whenever a real Claude request wouldn't be allowed.
         return not self.claude_allowed()
 
-    def record(self, host, claude, blocked):
+    def record(self, host, claude, blocked, codex=False):
         with self.lock:
             if blocked:
                 self.blocked += 1
@@ -408,7 +440,7 @@ class State:
                     self.claude_activity += 1
             self.recent.append({
                 "t": datetime.now().strftime("%H:%M:%S"), "host": host,
-                "kind": "claude" if claude else "other",
+                "kind": "claude" if claude else ("codex" if codex else "other"),
                 "action": "blocked" if blocked else "allowed"})
 
     def record_tunnel_fail(self):
@@ -808,15 +840,16 @@ BLOCK_POLL_RAMP = (0.05, 0.1, 0.2, 0.4)  # first re-checks during a hold, then f
 
 def _decide_block(conn, state, host):
     claude = is_claude_host(host)
-    if not state.should_block(claude):
-        state.record(host, claude, blocked=False)
+    codex = not claude and is_openai_host(host)
+    if not state.should_block(claude, codex):
+        state.record(host, claude, blocked=False, codex=codex)
         return False
 
     # Blocked. Hold the connection open and keep re-checking so a short blip
     # (location re-confirming, net recovering) clears invisibly rather than
     # bubbling up as an error. Non-Claude blocked traffic (block_all) isn't
     # worth holding for — only give Claude the grace window.
-    if claude:
+    if claude or codex:
         state.note_hold(1)          # light the 'reconnecting' shimmer in the UIs
         try:
             waited, ramp = 0.0, iter(BLOCK_POLL_RAMP)
@@ -824,16 +857,19 @@ def _decide_block(conn, state, host):
                 step = next(ramp, BLOCK_POLL_S)
                 state.stop.wait(step)
                 waited += step
-                if not state.should_block(claude):
-                    state.record(host, claude, blocked=False)
+                if not state.should_block(claude, codex):
+                    state.record(host, claude, blocked=False, codex=codex)
                     return False
         finally:
             state.note_hold(-1)
 
     # Still blocked. Report it as a *retryable* condition, not a 403, so Claude
     # backs off and waits for a usable path instead of tearing down the session.
-    state.record(host, claude, blocked=True)
-    if state.path_unstable():
+    state.record(host, claude, blocked=True, codex=codex)
+    if codex:
+        reason = (b"location not confirmed" if state.status != "OK"
+                  else b"outside target country")
+    elif state.path_unstable():
         reason = b"connection to Anthropic keeps dropping"
     elif not state.net_ok:
         reason = b"no stable connection to Anthropic"
@@ -1704,6 +1740,11 @@ def _git_branch_of(root):
 DESKTOP_APPS = ("/Applications/Claude.app",
                 os.path.join(HOME, "Applications", "Claude.app"))
 DESKTOP_EXE = "/Contents/MacOS/Claude"
+# The Codex desktop app ships inside ChatGPT.app; its agent is the bundled
+# `codex app-server`, a child that inherits the launch environment.
+CODEX_APPS = ("/Applications/ChatGPT.app",
+              os.path.join(HOME, "Applications", "ChatGPT.app"))
+CODEX_EXE = "/Contents/MacOS/ChatGPT"
 WEB_BROWSERS = (("/Applications/Google Chrome.app", "Google Chrome"),
                 ("/Applications/Brave Browser.app", "Brave Browser"),
                 ("/Applications/Microsoft Edge.app", "Microsoft Edge"),
@@ -1723,6 +1764,10 @@ def _guarded_app_kind(args):
         exe = app + DESKTOP_EXE
         if args == exe or args.startswith(exe + " "):
             return "desktop"
+    for app in CODEX_APPS:
+        exe = app + CODEX_EXE
+        if args == exe or args.startswith(exe + " "):
+            return "codex"
     if f"--user-data-dir={WEB_PROFILE}" in args:
         for app, name in WEB_BROWSERS:
             exe = f"{app}/Contents/MacOS/{name}"
@@ -1742,9 +1787,11 @@ def _proxy_flag(port):
 def apps_snapshot(state, agents):
     """state.json "apps": is each Claude surface installed, running, guarded."""
     lp = agents.procs._libproc
-    found = lp.apps if lp is not None else {"desktop": [], "web": []}
+    found = lp.apps if lp is not None \
+        else {"desktop": [], "web": [], "codex": []}
     flag = _proxy_flag(state.proxy_port)
     desk = found["desktop"]
+    cdx = found["codex"]
     browser = next(((a, n) for a, n in WEB_BROWSERS if os.path.isdir(a)), None)
     return {
         "desktop": {"installed": _first_existing(DESKTOP_APPS) is not None,
@@ -1756,6 +1803,11 @@ def apps_snapshot(state, agents):
                 "browser": browser[1] if browser else None,
                 "running": bool(found["web"]),
                 "guarded": True if found["web"] else None},
+        "codex": {"installed": _first_existing(CODEX_APPS) is not None,
+                  "running": bool(cdx),
+                  "guarded": (all(flag in d["args"] for d in cdx)
+                              if cdx else None),
+                  "pid": cdx[0]["pid"] if cdx else None},
     }
 
 
@@ -1798,6 +1850,50 @@ def open_desktop(state, agents, relaunch=False):
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)}
     log(f"claude desktop opened through the guard ({'relaunch' if relaunch else 'open'})")
+    return {"ok": True}
+
+
+def open_codex(state, agents, relaunch=False):
+    """Open the Codex desktop app (ChatGPT.app) through the guard: Chromium's
+    --proxy-server for the app itself, plus HTTPS_PROXY/HTTP_PROXY in its launch
+    environment, which its bundled `codex app-server` (the agent making the API
+    calls) inherits. Same rules as Claude Desktop: a running unguarded app is
+    only quit on an explicit relaunch (SIGTERM, like \u2318Q), never on its own.
+    The whole app is fenced, ChatGPT chat included — it is one process tree.
+    Launch args and env only reach a fresh process."""
+    app = _first_existing(CODEX_APPS)
+    if not app:
+        return {"ok": False, "error": "the Codex app isn't installed"}
+    if not proxy_is_up(state.proxy_port):
+        return {"ok": False, "error": "the guard isn't listening yet"}
+    agents.procs.scan()
+    running = _app_pids(agents, "codex")
+    guarded = apps_snapshot(state, agents)["codex"]["guarded"]
+    if running and not guarded:
+        if not relaunch:
+            return {"ok": False, "unguarded": True}
+        for pid in running:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        t0 = time.monotonic()
+        while any(_pid_alive(p) for p in running):
+            if time.monotonic() - t0 > APP_QUIT_WAIT_S:
+                return {"ok": False, "error": "the Codex app didn't quit"}
+            time.sleep(0.2)
+        running = []
+    proxy = f"http://127.0.0.1:{state.proxy_port}"
+    argv = ["open", "-a", app]
+    if not running:
+        argv += ["--env", f"HTTPS_PROXY={proxy}", "--env", f"HTTP_PROXY={proxy}",
+                 "--env", "NO_PROXY=localhost,127.0.0.1,::1",
+                 "--args", _proxy_flag(state.proxy_port)]
+    try:
+        subprocess.run(argv, capture_output=True, timeout=15)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)}
+    log(f"codex app opened through the guard ({'relaunch' if relaunch else 'open'})")
     return {"ok": True}
 
 
@@ -1852,7 +1948,7 @@ class _LibProc:
         self._argbuf = ctypes.create_string_buffer(self._argmax)
         self._bsd = ctypes.create_string_buffer(self.BSDINFO_SIZE)
         self._args = {}         # (pid, start) -> (kind, argv), or None (not ours)
-        self.apps = {"desktop": [], "web": []}   # Claude Desktop / web window
+        self.apps = {"desktop": [], "web": [], "codex": []}   # Claude Desktop / web window
         self._ttys = {}         # st_rdev -> "ttys001"
 
     def _argv(self, pid):
@@ -1895,7 +1991,7 @@ class _LibProc:
         if n <= 0:
             raise OSError("proc_listallpids failed")
         out, live = [], set()
-        apps = {"desktop": [], "web": []}
+        apps = {"desktop": [], "web": [], "codex": []}
         for pid in buf[:n]:
             if lib.proc_pidinfo(pid, self.PIDTBSDINFO, 0, bsd,
                                 self.BSDINFO_SIZE) != self.BSDINFO_SIZE:
@@ -2307,7 +2403,7 @@ class AgentMonitor:
                                "parse_errors": 0, "claude_versions": []}}
 
     # -- events (proxy thread) -------------------------------------------- #
-    def on_event(self, ev):
+    def on_event(self, ev, agent="claude"):
         name, sid = ev.get("hook_event_name"), ev.get("session_id")
         if not name or not sid:
             self.hook_errors += 1
@@ -2315,12 +2411,14 @@ class AgentMonitor:
         cwd = ev.get("cwd")
         if cwd and os.path.realpath(cwd) == os.path.realpath(CONFIG_DIR):
             return                      # Tower's own `claude -p /usage` probe
-        self.state.claude_activity += 1     # plan_loop: usage may have moved
+        if agent == "claude":
+            self.state.claude_activity += 1     # plan_loop: usage may have moved
         now = time.time()
         with self.lock:
             s = self._sess.get(sid)
             if s is None:
                 s = self._sess[sid] = self._new(sid, now)
+                s["agent"] = agent
             self._apply(s, name, ev, now)
             self._rebuild(now)
         self.state._publish.set()       # front-ends see it within milliseconds
@@ -2339,7 +2437,8 @@ class AgentMonitor:
                 "settle": None,         # a needs-you transition still standing
                 "awaiting_subs": False,  # turn ended with subagents running
                 "cwd0": None,           # first folder seen (the session's home)
-                "proc": None}           # (pid, lstart) once matched — sticky
+                "proc": None,           # (pid, lstart) once matched — sticky
+                "agent": "claude"}      # "claude" (hooks) or "codex" (CodexWatcher)
 
     def _set(self, s, status, now):
         prev = s["status"]
@@ -2625,7 +2724,7 @@ class AgentMonitor:
         out, taken = {}, set()
         for sid, s in self._sess.items():
             pr = s.get("proc")
-            if not pr:
+            if not pr or s.get("agent") == "codex":
                 continue
             p = live.get(pr[0])
             if p and p.get("lstart") == pr[1]:
@@ -2652,7 +2751,8 @@ class AgentMonitor:
         free = sorted((p for p in live.values() if p["pid"] not in taken),
                       key=lambda p: p.get("lstart") or 0)
         waiting = sorted((s for sid, s in self._sess.items()
-                          if sid not in out and not s["ended"]),
+                          if sid not in out and not s["ended"]
+                          and s.get("agent") != "codex"),
                          key=lambda s: s["started"])
         for p in free:
             pcwd = self.procs.cwd_of(p["pid"])
@@ -2729,6 +2829,7 @@ class AgentMonitor:
                                      x.get("agent_id") or ""))
         return {
             "session_id": s["sid"],
+            "agent": s.get("agent", "claude"),
             "pid": p["pid"] if p else None,
             "kind": p["kind"] if p else "interactive",
             "model": model,
@@ -2772,7 +2873,8 @@ class AgentMonitor:
         model = self._configured_model(cwd, git_root)
         sid = p.get("session_id") or f"pid-{p['pid']}"
         return {
-            "session_id": sid, "pid": p["pid"], "kind": p["kind"],
+            "session_id": sid, "agent": "claude", "pid": p["pid"],
+            "kind": p["kind"],
             "model": model, "model_family": _model_family(model),
             "effort": self._effort_of(cwd, git_root), "context": None,
             "project_name": os.path.basename(cwd) if cwd else None,
@@ -3040,6 +3142,335 @@ class AgentMonitor:
 
 # --------------------------------------------------------------------------- #
 # Usage (reads Claude Code transcripts)
+# --------------------------------------------------------------------------- #
+# Codex source. Codex has no hooks Tower can use, but every thread appends to a
+# rollout file (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl). CodexWatcher
+# tails the live ones read-only and replays what it sees as the same hook events
+# Claude Code sends, so a Codex thread becomes an ordinary row (tagged
+# agent="codex") with working / done / idle, its current tool and its folder.
+# Codex writes no approval-pending record, so a thread blocked on an approval
+# reads as working; only finished turns raise needs-you.
+# --------------------------------------------------------------------------- #
+_CODEX_NEEDLES = (b'"task_started"', b'"task_complete"', b'"turn_aborted"',
+                  b'"function_call', b'"custom_tool_call', b'"UserMessage"',
+                  b'"session_meta"', b'"turn_context"',
+                  b'"thread_settings_applied"')
+_CODEX_SHELL = frozenset(("exec", "exec_command", "shell", "local_shell",
+                          "container.exec", "bash"))
+
+
+def _codex_text(content):
+    """Plain text of a Codex message's content parts."""
+    if not isinstance(content, list):
+        return None
+    for c in content:
+        if isinstance(c, dict) and c.get("type") in ("text", "input_text") \
+                and isinstance(c.get("text"), str):
+            return c["text"]
+    return None
+
+
+def _codex_user_prompt(text):
+    """The user's own request from a UserMessage, past the attachment preamble
+    Codex prepends ('# My request:')."""
+    if not text:
+        return None
+    marker = "## My request:"
+    if marker in text:
+        text = text.split(marker, 1)[1]
+    return text.strip() or None
+
+
+_RE_CODEX_JS_TOOL = re.compile(r"tools\.([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_RE_CODEX_JS_CMD = re.compile(r"""\bcmd["']?\s*:\s*("(?:[^"\\]|\\.)*")""")
+
+
+def _codex_js_tool(src):
+    """(tool_name, tool_input) for Codex's JavaScript `exec` tool, whose input is
+    a script that calls nested tools (`tools.exec_command({cmd:"…"})`). Takes
+    the first nested call, and for a shell command its literal `cmd` string, so
+    the row can say what is actually running. None if the script has no
+    recognisable nested call."""
+    hits = list(_RE_CODEX_JS_TOOL.finditer(src or ""))
+    # Codex's own bookkeeping call (the "running summary" label) is noise.
+    m = next((h for h in hits if not h.group(1).startswith("mcp__codex_app__")),
+             hits[0] if hits else None)
+    if not m:
+        return None
+    nested = m.group(1)
+    if nested in ("exec_command", "shell", "bash"):
+        c = _RE_CODEX_JS_CMD.search(src, m.end())
+        if c:
+            try:
+                return "Bash", {"command": json.loads(c.group(1))}
+            except ValueError:
+                pass
+        return "Bash", {"command": "", "description": "running a command"}
+    if nested in ("write_stdin", "wait"):
+        return "Bash", {"command": "", "description": "waiting on a command"}
+    if nested == "apply_patch":
+        return "Edit", {}
+    if nested.startswith("web"):
+        return "WebSearch", {}
+    return nested, {}
+
+
+def _codex_tool_event(name, payload):
+    """Hook-shaped (tool_name, tool_input) for a Codex function / custom call."""
+    args = payload.get("arguments") if payload.get("type") == "function_call" \
+        else payload.get("input")
+    inp = {}
+    if isinstance(args, str) and args.strip().startswith("{"):
+        try:
+            v = json.loads(args)
+            inp = v if isinstance(v, dict) else {}
+        except ValueError:
+            inp = {}
+    if name == "exec" and isinstance(args, str):
+        hit = _codex_js_tool(args)
+        if hit:
+            return hit
+    if name in _CODEX_SHELL:
+        cmd = inp.get("cmd") or inp.get("command")
+        if isinstance(cmd, list):
+            cmd = " ".join(str(x) for x in cmd)
+        if cmd:
+            return "Bash", {"command": cmd}
+        return "Bash", {"command": "", "description": "running code"}
+    if name == "apply_patch":
+        return "Edit", {}
+    if name == "wait":
+        return "Bash", {"command": "", "description": "waiting on a command"}
+    return name or "?", {k: v for k, v in inp.items()
+                         if k in ("path", "query", "url", "prompt")}
+
+
+class CodexWatcher:
+    """Reads Codex rollout files (never writes) and feeds AgentMonitor."""
+
+    def __init__(self, state, agents):
+        self.state = state
+        self.agents = agents
+        self._off = {}              # path -> byte offset already consumed
+        self._sid = {}              # path -> thread id
+        self._cwd = {}              # path -> folder
+        self._model = {}            # path -> model
+        self._skip = {}             # path -> mtime of a file judged history
+        self._turn_open = {}        # path -> a task_started with no end yet
+        self._titles = {}
+        self._titles_at = 0.0
+
+    # -- discovery ---------------------------------------------------------- #
+    def _recent_files(self, now):
+        """Rollout files touched within CODEX_ACTIVE_S. Only today's and
+        yesterday's date folders are listed (rollouts live under the day the
+        thread began, and a long thread can outlive midnight, so a file already
+        followed is always stat'd), keeping the scan cost flat as history grows."""
+        out = {}
+        days = []
+        for back in (0, 1):
+            t = time.localtime(now - back * 86400)
+            days.append(os.path.join(CODEX_SESSIONS, "%04d" % t.tm_year,
+                                     "%02d" % t.tm_mon, "%02d" % t.tm_mday))
+        for p in self._off:
+            days.append(os.path.dirname(p))
+        for d in dict.fromkeys(days):
+            try:
+                with os.scandir(d) as it:
+                    for e in it:
+                        if not (e.name.startswith("rollout-")
+                                and e.name.endswith(".jsonl")):
+                            continue
+                        try:
+                            st = e.stat()
+                        except OSError:
+                            continue
+                        if now - st.st_mtime <= CODEX_ACTIVE_S or e.path in self._off:
+                            out[e.path] = st
+            except OSError:
+                continue
+        return out
+
+    def _title_of(self, sid, now):
+        """Thread name from session_index.jsonl (a bounded tail read, cached)."""
+        if now - self._titles_at > 5.0:
+            self._titles_at = now
+            try:
+                with open(CODEX_INDEX, "rb") as f:
+                    f.seek(0, os.SEEK_END)
+                    f.seek(max(0, f.tell() - 262144))
+                    for line in f.read().splitlines():
+                        try:
+                            o = json.loads(line)
+                        except ValueError:
+                            continue
+                        if o.get("id") and o.get("thread_name"):
+                            self._titles[o["id"]] = str(o["thread_name"])[:160]
+            except OSError:
+                pass
+        return self._titles.get(sid)
+
+    # -- translation -------------------------------------------------------- #
+    def _emit(self, path, name, **extra):
+        sid = self._sid.get(path)
+        if not sid:
+            return
+        ev = {"hook_event_name": name, "session_id": sid,
+              "cwd": self._cwd.get(path), "model": self._model.get(path),
+              "session_title": self._title_of(sid, time.time())}
+        ev.update(extra)
+        self.agents.on_event(ev, agent="codex")
+
+    def _handle(self, path, o, live=True):
+        """One rollout record -> zero or one hook-shaped events."""
+        typ, p = o.get("type"), o.get("payload")
+        if not isinstance(p, dict):
+            return
+        if typ == "session_meta":
+            self._sid[path] = p.get("id") or p.get("session_id") or self._sid.get(path)
+            if p.get("cwd"):
+                self._cwd[path] = p["cwd"]
+            return
+        if typ == "turn_context":
+            if p.get("cwd"):
+                self._cwd[path] = p["cwd"]
+            if p.get("model"):
+                self._model[path] = str(p["model"])
+            return
+        pt = p.get("type")
+        if typ == "event_msg":
+            if pt == "thread_settings_applied":
+                if p.get("thread_id") and not self._sid.get(path):
+                    self._sid[path] = p["thread_id"]
+                ts = p.get("thread_settings")
+                if isinstance(ts, dict) and ts.get("model"):
+                    self._model[path] = str(ts["model"])
+            elif pt == "task_started":
+                self._turn_open[path] = True
+                self._emit(path, "UserPromptSubmit")
+            elif pt == "task_complete":
+                self._turn_open[path] = False
+                self._emit(path, "Stop",
+                           last_assistant_message=p.get("last_agent_message"))
+            elif pt == "turn_aborted":
+                self._turn_open[path] = False
+                self._emit(path, "Notification", notification_type="idle_prompt")
+            elif pt == "item_completed":
+                item = p.get("item")
+                if isinstance(item, dict) and item.get("type") == "UserMessage":
+                    prompt = _codex_user_prompt(_codex_text(item.get("content")))
+                    if prompt:
+                        self._emit(path, "UserPromptSubmit", prompt=prompt)
+        elif typ == "response_item":
+            if pt in ("function_call", "custom_tool_call"):
+                tn, ti = _codex_tool_event(p.get("name"), p)
+                self._emit(path, "PreToolUse", tool_name=tn, tool_input=ti)
+            elif pt in ("function_call_output", "custom_tool_call_output"):
+                self._emit(path, "PostToolUse")
+
+    @staticmethod
+    def _records(raw_lines):
+        for line in raw_lines:
+            if not any(n in line for n in _CODEX_NEEDLES):
+                continue
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(o, dict):
+                yield o
+
+    def _bootstrap(self, path, st, now):
+        """First sight of a live thread: learn its identity from the first
+        record, then replay only the turn in progress (or just ended) from the
+        file's tail, so a restart mid-run shows the right state without
+        re-announcing finished history."""
+        try:
+            with open(path, "rb") as f:
+                head = f.readline()
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                start = max(0, size - CODEX_BOOT_BYTES)
+                f.seek(start)
+                tail = f.read()
+        except OSError:
+            return False
+        if start > 0:
+            tail = tail.split(b"\n", 1)[-1] if b"\n" in tail else b""
+            start = size - len(tail)            # now on a line boundary
+        cut = tail.rfind(b"\n") + 1            # drop a partial trailing line
+        tail = tail[:cut]
+        size_done = start + cut
+        lines = tail.split(b"\n")
+        recs = list(self._records([head] + lines))
+        for o in recs:                          # identity, folder, model
+            if o.get("type") in ("session_meta", "turn_context") or \
+                    (o.get("payload") or {}).get("type") == "thread_settings_applied":
+                self._handle(path, o)
+        if not self._sid.get(path):
+            m = re.search(r"rollout-.*?-([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$", path)
+            self._sid[path] = m.group(1) if m else os.path.basename(path)
+        last = None
+        for i, o in enumerate(recs):
+            pt = (o.get("payload") or {}).get("type")
+            if o.get("type") == "event_msg" and pt in (
+                    "task_started", "task_complete", "turn_aborted"):
+                last = (i, pt)
+        self._emit(path, "SessionStart", source="startup")
+        if last and last[1] == "task_started":
+            for o in recs[last[0]:]:
+                self._handle(path, o)
+        elif last and last[1] == "task_complete" and \
+                now - st.st_mtime <= CODEX_FRESH_DONE_S:
+            self._handle(path, recs[last[0]])
+        self._off[path] = size_done
+        return True
+
+    # -- loop --------------------------------------------------------------- #
+    def tick(self):
+        now = time.time()
+        for path, st in self._recent_files(now).items():
+            if path not in self._off:
+                if self._skip.get(path) == st.st_mtime:
+                    continue
+                self._skip.pop(path, None)
+                if not self._bootstrap(path, st, now):
+                    self._skip[path] = st.st_mtime
+                continue
+            if st.st_size <= self._off[path]:
+                continue
+            for line, nxt in _read_new_lines(path, self._off[path]):
+                self._off[path] = nxt
+                for o in self._records([line]):
+                    self._handle(path, o)
+        # Forget threads the monitor has dropped, so a resumed one re-bootstraps.
+        with self.agents.lock:
+            live = set(self.agents._sess)
+        for path in [p for p, sid in self._sid.items()
+                     if p in self._off and sid not in live
+                     and now - self._mtime(p) > CODEX_ACTIVE_S]:
+            for d in (self._off, self._sid, self._cwd, self._model,
+                      self._turn_open):
+                d.pop(path, None)
+
+    @staticmethod
+    def _mtime(path):
+        try:
+            return os.stat(path).st_mtime
+        except OSError:
+            return 0.0
+
+    def loop(self):
+        while not self.state.stop.is_set():
+            try:
+                if os.path.isdir(CODEX_SESSIONS) \
+                        and self.state.cfg.get("codex_enabled", True):
+                    self.tick()
+            except Exception as e:  # noqa: BLE001
+                log(f"codex watcher error: {e}")
+            self.state.stop.wait(CODEX_TICK_S)
+
+
 # --------------------------------------------------------------------------- #
 USAGE_RECALC_S = 60.0   # rebuild an unchanged view at most this often (decay)
 USAGE_SERIES_DAYS = 7   # the day series (local days ending today)
@@ -4469,6 +4900,8 @@ def dispatch(state, usage, net, agents, req):
         return agents.focus(str(req.get("session_id") or ""))
     if cmd == "desktop":
         return open_desktop(state, agents, relaunch=bool(req.get("relaunch")))
+    if cmd == "codex":
+        return open_codex(state, agents, relaunch=bool(req.get("relaunch")))
     if cmd == "web":
         return open_web(state)
     if cmd == "dismiss":
@@ -4701,7 +5134,7 @@ def _pinned_pids(agents):
     # Desktop / web windows launched through Tower hold the proxy flag for life.
     lp = agents.procs._libproc
     flag = _proxy_flag(agents.state.proxy_port)
-    for kind in ("desktop", "web"):
+    for kind in ("desktop", "web", "codex"):
         for a in (lp.apps.get(kind, []) if lp else []):
             if flag in a["args"]:
                 pids.add(a["pid"])
@@ -4854,6 +5287,8 @@ def main():
     threading.Thread(target=plan_loop, args=(state,), daemon=True).start()
     threading.Thread(target=net.loop, daemon=True).start()
     threading.Thread(target=agents.loop, daemon=True).start()
+    threading.Thread(target=CodexWatcher(state, agents).loop,
+                     daemon=True).start()
     threading.Thread(target=state_writer, args=(state, usage, net, agents),
                      daemon=True).start()
     threading.Thread(target=command_watcher, args=(state, usage, net, agents),
