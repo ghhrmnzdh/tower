@@ -123,6 +123,12 @@ LEGACY_SETTINGS_BAKS = [CLAUDE_SETTINGS + ".corral.bak",
 PROXY_PORT = int(os.environ.get("TOWER_PORT",
                                 os.environ.get("CORRAL_PORT", "8888")))
 CLAUDE_HOST_HINTS = ("anthropic", "claude.ai", "claude.com")
+# Codex (the ChatGPT desktop app's agent, or the codex CLI) talks to OpenAI.
+# These hosts are policed like Claude's, but only for processes that were
+# launched through the guard (see open_codex): same country gate, no Anthropic
+# path check (that probe says nothing about OpenAI's edge).
+OPENAI_HOST_HINTS = ("openai.com", "chatgpt.com", "oaistatic.com",
+                     "oaiusercontent.com")
 
 PMSET = "/usr/bin/pmset"
 TASKPOLICY = "/usr/sbin/taskpolicy"
@@ -203,6 +209,11 @@ def _os_replace(src, dst):
 def is_claude_host(host):
     h = (host or "").lower()
     return any(hint in h for hint in CLAUDE_HOST_HINTS)
+
+
+def is_openai_host(host):
+    h = (host or "").lower().rstrip(".")
+    return any(h == hint or h.endswith("." + hint) for hint in OPENAI_HOST_HINTS)
 
 
 def bind_free(preferred, host="127.0.0.1", span=20):
@@ -392,7 +403,17 @@ class State:
         m = self._geo_ok_mono
         return m is not None and (time.monotonic() - m) <= GEO_MAX_AGE
 
-    def should_block(self, claude):
+    def codex_allowed(self):
+        """Fail-closed gate for Codex's OpenAI traffic: allowed ONLY while the
+        location is affirmatively confirmed inside the target country (fresh
+        within GEO_MAX_AGE). Unlike claude_allowed it ignores the Anthropic
+        path probes — they describe a different edge."""
+        if not (self.status == "OK" and self.country_cc == self.target_cc):
+            return False
+        m = self._geo_ok_mono
+        return m is not None and (time.monotonic() - m) <= GEO_MAX_AGE
+
+    def should_block(self, claude, codex=False):
         # enforce off, or the user turned routing off: the proxy is a pass-through.
         # A pinned session (still holding our HTTPS_PROXY env) then behaves exactly
         # like a direct, unrouted connection — off means off, not stuck-gated.
@@ -400,12 +421,14 @@ class State:
             return False
         # Non-Claude traffic passes untouched unless block_all is set — we only
         # ever police Claude Code's own requests.
+        if codex and not claude:
+            return not self.codex_allowed()
         if not claude and not self.block_all:
             return False
         # Fail-closed: block whenever a real Claude request wouldn't be allowed.
         return not self.claude_allowed()
 
-    def record(self, host, claude, blocked):
+    def record(self, host, claude, blocked, codex=False):
         with self.lock:
             if blocked:
                 self.blocked += 1
@@ -417,7 +440,7 @@ class State:
                     self.claude_activity += 1
             self.recent.append({
                 "t": datetime.now().strftime("%H:%M:%S"), "host": host,
-                "kind": "claude" if claude else "other",
+                "kind": "claude" if claude else ("codex" if codex else "other"),
                 "action": "blocked" if blocked else "allowed"})
 
     def record_tunnel_fail(self):
@@ -817,15 +840,16 @@ BLOCK_POLL_RAMP = (0.05, 0.1, 0.2, 0.4)  # first re-checks during a hold, then f
 
 def _decide_block(conn, state, host):
     claude = is_claude_host(host)
-    if not state.should_block(claude):
-        state.record(host, claude, blocked=False)
+    codex = not claude and is_openai_host(host)
+    if not state.should_block(claude, codex):
+        state.record(host, claude, blocked=False, codex=codex)
         return False
 
     # Blocked. Hold the connection open and keep re-checking so a short blip
     # (location re-confirming, net recovering) clears invisibly rather than
     # bubbling up as an error. Non-Claude blocked traffic (block_all) isn't
     # worth holding for — only give Claude the grace window.
-    if claude:
+    if claude or codex:
         state.note_hold(1)          # light the 'reconnecting' shimmer in the UIs
         try:
             waited, ramp = 0.0, iter(BLOCK_POLL_RAMP)
@@ -833,16 +857,19 @@ def _decide_block(conn, state, host):
                 step = next(ramp, BLOCK_POLL_S)
                 state.stop.wait(step)
                 waited += step
-                if not state.should_block(claude):
-                    state.record(host, claude, blocked=False)
+                if not state.should_block(claude, codex):
+                    state.record(host, claude, blocked=False, codex=codex)
                     return False
         finally:
             state.note_hold(-1)
 
     # Still blocked. Report it as a *retryable* condition, not a 403, so Claude
     # backs off and waits for a usable path instead of tearing down the session.
-    state.record(host, claude, blocked=True)
-    if state.path_unstable():
+    state.record(host, claude, blocked=True, codex=codex)
+    if codex:
+        reason = (b"location not confirmed" if state.status != "OK"
+                  else b"outside target country")
+    elif state.path_unstable():
         reason = b"connection to Anthropic keeps dropping"
     elif not state.net_ok:
         reason = b"no stable connection to Anthropic"
@@ -1713,6 +1740,11 @@ def _git_branch_of(root):
 DESKTOP_APPS = ("/Applications/Claude.app",
                 os.path.join(HOME, "Applications", "Claude.app"))
 DESKTOP_EXE = "/Contents/MacOS/Claude"
+# The Codex desktop app ships inside ChatGPT.app; its agent is the bundled
+# `codex app-server`, a child that inherits the launch environment.
+CODEX_APPS = ("/Applications/ChatGPT.app",
+              os.path.join(HOME, "Applications", "ChatGPT.app"))
+CODEX_EXE = "/Contents/MacOS/ChatGPT"
 WEB_BROWSERS = (("/Applications/Google Chrome.app", "Google Chrome"),
                 ("/Applications/Brave Browser.app", "Brave Browser"),
                 ("/Applications/Microsoft Edge.app", "Microsoft Edge"),
@@ -1732,6 +1764,10 @@ def _guarded_app_kind(args):
         exe = app + DESKTOP_EXE
         if args == exe or args.startswith(exe + " "):
             return "desktop"
+    for app in CODEX_APPS:
+        exe = app + CODEX_EXE
+        if args == exe or args.startswith(exe + " "):
+            return "codex"
     if f"--user-data-dir={WEB_PROFILE}" in args:
         for app, name in WEB_BROWSERS:
             exe = f"{app}/Contents/MacOS/{name}"
@@ -1751,9 +1787,11 @@ def _proxy_flag(port):
 def apps_snapshot(state, agents):
     """state.json "apps": is each Claude surface installed, running, guarded."""
     lp = agents.procs._libproc
-    found = lp.apps if lp is not None else {"desktop": [], "web": []}
+    found = lp.apps if lp is not None \
+        else {"desktop": [], "web": [], "codex": []}
     flag = _proxy_flag(state.proxy_port)
     desk = found["desktop"]
+    cdx = found["codex"]
     browser = next(((a, n) for a, n in WEB_BROWSERS if os.path.isdir(a)), None)
     return {
         "desktop": {"installed": _first_existing(DESKTOP_APPS) is not None,
@@ -1765,6 +1803,11 @@ def apps_snapshot(state, agents):
                 "browser": browser[1] if browser else None,
                 "running": bool(found["web"]),
                 "guarded": True if found["web"] else None},
+        "codex": {"installed": _first_existing(CODEX_APPS) is not None,
+                  "running": bool(cdx),
+                  "guarded": (all(flag in d["args"] for d in cdx)
+                              if cdx else None),
+                  "pid": cdx[0]["pid"] if cdx else None},
     }
 
 
@@ -1807,6 +1850,50 @@ def open_desktop(state, agents, relaunch=False):
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)}
     log(f"claude desktop opened through the guard ({'relaunch' if relaunch else 'open'})")
+    return {"ok": True}
+
+
+def open_codex(state, agents, relaunch=False):
+    """Open the Codex desktop app (ChatGPT.app) through the guard: Chromium's
+    --proxy-server for the app itself, plus HTTPS_PROXY/HTTP_PROXY in its launch
+    environment, which its bundled `codex app-server` (the agent making the API
+    calls) inherits. Same rules as Claude Desktop: a running unguarded app is
+    only quit on an explicit relaunch (SIGTERM, like \u2318Q), never on its own.
+    The whole app is fenced, ChatGPT chat included — it is one process tree.
+    Launch args and env only reach a fresh process."""
+    app = _first_existing(CODEX_APPS)
+    if not app:
+        return {"ok": False, "error": "the Codex app isn't installed"}
+    if not proxy_is_up(state.proxy_port):
+        return {"ok": False, "error": "the guard isn't listening yet"}
+    agents.procs.scan()
+    running = _app_pids(agents, "codex")
+    guarded = apps_snapshot(state, agents)["codex"]["guarded"]
+    if running and not guarded:
+        if not relaunch:
+            return {"ok": False, "unguarded": True}
+        for pid in running:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        t0 = time.monotonic()
+        while any(_pid_alive(p) for p in running):
+            if time.monotonic() - t0 > APP_QUIT_WAIT_S:
+                return {"ok": False, "error": "the Codex app didn't quit"}
+            time.sleep(0.2)
+        running = []
+    proxy = f"http://127.0.0.1:{state.proxy_port}"
+    argv = ["open", "-a", app]
+    if not running:
+        argv += ["--env", f"HTTPS_PROXY={proxy}", "--env", f"HTTP_PROXY={proxy}",
+                 "--env", "NO_PROXY=localhost,127.0.0.1,::1",
+                 "--args", _proxy_flag(state.proxy_port)]
+    try:
+        subprocess.run(argv, capture_output=True, timeout=15)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)}
+    log(f"codex app opened through the guard ({'relaunch' if relaunch else 'open'})")
     return {"ok": True}
 
 
@@ -1861,7 +1948,7 @@ class _LibProc:
         self._argbuf = ctypes.create_string_buffer(self._argmax)
         self._bsd = ctypes.create_string_buffer(self.BSDINFO_SIZE)
         self._args = {}         # (pid, start) -> (kind, argv), or None (not ours)
-        self.apps = {"desktop": [], "web": []}   # Claude Desktop / web window
+        self.apps = {"desktop": [], "web": [], "codex": []}   # Claude Desktop / web window
         self._ttys = {}         # st_rdev -> "ttys001"
 
     def _argv(self, pid):
@@ -1904,7 +1991,7 @@ class _LibProc:
         if n <= 0:
             raise OSError("proc_listallpids failed")
         out, live = [], set()
-        apps = {"desktop": [], "web": []}
+        apps = {"desktop": [], "web": [], "codex": []}
         for pid in buf[:n]:
             if lib.proc_pidinfo(pid, self.PIDTBSDINFO, 0, bsd,
                                 self.BSDINFO_SIZE) != self.BSDINFO_SIZE:
@@ -4813,6 +4900,8 @@ def dispatch(state, usage, net, agents, req):
         return agents.focus(str(req.get("session_id") or ""))
     if cmd == "desktop":
         return open_desktop(state, agents, relaunch=bool(req.get("relaunch")))
+    if cmd == "codex":
+        return open_codex(state, agents, relaunch=bool(req.get("relaunch")))
     if cmd == "web":
         return open_web(state)
     if cmd == "dismiss":
@@ -5045,7 +5134,7 @@ def _pinned_pids(agents):
     # Desktop / web windows launched through Tower hold the proxy flag for life.
     lp = agents.procs._libproc
     flag = _proxy_flag(agents.state.proxy_port)
-    for kind in ("desktop", "web"):
+    for kind in ("desktop", "web", "codex"):
         for a in (lp.apps.get(kind, []) if lp else []):
             if flag in a["args"]:
                 pids.add(a["pid"])
