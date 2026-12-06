@@ -3094,6 +3094,40 @@ def _codex_user_prompt(text):
     return text.strip() or None
 
 
+_RE_CODEX_JS_TOOL = re.compile(r"tools\.([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_RE_CODEX_JS_CMD = re.compile(r"""\bcmd["']?\s*:\s*("(?:[^"\\]|\\.)*")""")
+
+
+def _codex_js_tool(src):
+    """(tool_name, tool_input) for Codex's JavaScript `exec` tool, whose input is
+    a script that calls nested tools (`tools.exec_command({cmd:"…"})`). Takes
+    the first nested call, and for a shell command its literal `cmd` string, so
+    the row can say what is actually running. None if the script has no
+    recognisable nested call."""
+    hits = list(_RE_CODEX_JS_TOOL.finditer(src or ""))
+    # Codex's own bookkeeping call (the "running summary" label) is noise.
+    m = next((h for h in hits if not h.group(1).startswith("mcp__codex_app__")),
+             hits[0] if hits else None)
+    if not m:
+        return None
+    nested = m.group(1)
+    if nested in ("exec_command", "shell", "bash"):
+        c = _RE_CODEX_JS_CMD.search(src, m.end())
+        if c:
+            try:
+                return "Bash", {"command": json.loads(c.group(1))}
+            except ValueError:
+                pass
+        return "Bash", {"command": "", "description": "running a command"}
+    if nested in ("write_stdin", "wait"):
+        return "Bash", {"command": "", "description": "waiting on a command"}
+    if nested == "apply_patch":
+        return "Edit", {}
+    if nested.startswith("web"):
+        return "WebSearch", {}
+    return nested, {}
+
+
 def _codex_tool_event(name, payload):
     """Hook-shaped (tool_name, tool_input) for a Codex function / custom call."""
     args = payload.get("arguments") if payload.get("type") == "function_call" \
@@ -3105,6 +3139,10 @@ def _codex_tool_event(name, payload):
             inp = v if isinstance(v, dict) else {}
         except ValueError:
             inp = {}
+    if name == "exec" and isinstance(args, str):
+        hit = _codex_js_tool(args)
+        if hit:
+            return hit
     if name in _CODEX_SHELL:
         cmd = inp.get("cmd") or inp.get("command")
         if isinstance(cmd, list):
