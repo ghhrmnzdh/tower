@@ -242,6 +242,8 @@ def model_label(sess):
     """Model + effort as the app shows it: "Opus 5.5 · High". Version is parsed
     from the model id (numeric runs, dropping a yyyymmdd date suffix); effort is
     the daemon's compact label. Effort omitted when unknown."""
+    if sess.get("agent") == "codex":     # not a Claude id: show it as given
+        return f"Codex · {sess.get('model') or 'unknown'}"
     base = model_name(sess.get("model") or sess.get("model_family"))
     mid = (sess.get("model") or "").lower().split("[", 1)[0]   # drop "[1m]" etc.
     nums, cur = [], ""
