@@ -3450,6 +3450,16 @@ def _parse_reset_at(s):
     return dt.timestamp()
 
 
+# `/usage` prints the plan report only when the CLI is signed in with a claude.ai
+# subscription. Anything else (not signed in, an API key, a setup-token, Bedrock/
+# Vertex, usage-based billing) gets the session cost summary instead:
+#     Total cost:            $0.0000        ("Estimated cost:" on newer CLIs)
+#     Total duration (API):  0s
+# That is not a format we failed to parse; it is the CLI saying it has no plan.
+_COST_SUMMARY_RE = re.compile(
+    r"^\s*(?:Total|Estimated) cost:.*\n\s*Total duration \(API\):", re.M)
+
+
 def parse_usage(out):
     def pct(label):
         m = re.search(label + r"\s*(\d+)%\s*used(?:\s*·\s*resets\s*([^\n]+))?",
@@ -3461,6 +3471,9 @@ def parse_usage(out):
     wp, wr = pct(r"Current week \(all models\):")
     fp, fr = pct(r"Current week \(Fable\):")
     if sp is None and wp is None:
+        if _COST_SUMMARY_RE.search(out):
+            return {"ok": False, "cost_only": True,
+                    "error": "no plan limits in /usage for this login"}
         return {"ok": False, "error": "could not parse /usage output"}
     res = {"ok": True, "updated": time.time(),
            "session": {"pct": sp, "resets": sr, "resets_at": _parse_reset_at(sr)},
@@ -3659,6 +3672,58 @@ def _sync_probe_home():
         return None
 
 
+def _wrap_cli(argv, claude):
+    """A Windows `claude` on PATH is usually a `claude.cmd` npm shim; CreateProcess
+    can't exec a batch file directly (WinError 193), so run it through cmd /c.
+    On macOS, run it on the efficiency cores (background QoS clamp) — it's a
+    CLI boot nobody waits on."""
+    if IS_WINDOWS and claude.lower().endswith((".cmd", ".bat")):
+        argv = ["cmd", "/c"] + argv
+    if os.path.exists(TASKPOLICY):
+        argv = [TASKPOLICY, "-c", "background"] + argv
+    return argv
+
+
+# neutral cwd: never let claude scan a protected folder it inherited. Windows:
+# the console-less daemon would flash a console window each run — suppress it;
+# and decode UTF-8 so unicode / box glyphs in the report don't mojibake.
+_CLI_RUN_KW = ({"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                "encoding": "utf-8", "errors": "replace"}
+               if IS_WINDOWS else {"text": True})
+
+
+# What `claude auth status` → authMethod means for the plan meters. "claude.ai"
+# is the one login /usage reports plan limits for.
+_PLAN_LOGIN_HINT = {
+    "api_key": "claude CLI uses an API key — plan usage needs a claude.ai /login",
+    "api_key_helper": "claude CLI uses an API key — plan usage needs a claude.ai /login",
+    "oauth_token": "claude CLI uses a long-lived token — plan usage needs a claude.ai /login",
+    "third_party": "claude CLI uses Bedrock/Vertex — no Claude plan to show",
+}
+
+
+def _plan_login_problem(claude, env):
+    """/usage answered with the cost summary: ask the CLI how it is signed in, so
+    the front-ends say *why* in words instead of "could not parse". Returns a
+    short message, or None when it is a claude.ai login (then the cost summary was
+    a one-off, or the account bills by usage, and the caller keeps its retries).
+    `claude auth status` is local (no API request) and prints JSON."""
+    try:
+        r = subprocess.run(
+            _wrap_cli([claude, "auth", "status"], claude),
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+            env=env, cwd=CONFIG_DIR, **_CLI_RUN_KW)
+        out = r.stdout or ""
+        st = json.loads(out[out.index("{"):out.rindex("}") + 1])
+    except Exception:  # noqa: BLE001 — older CLI, odd output: no extra detail
+        return None
+    if not isinstance(st, dict):
+        return None
+    if st.get("loggedIn") is False:
+        return "claude CLI not signed in — run claude, then /login"
+    return _PLAN_LOGIN_HINT.get(st.get("authMethod"))
+
+
 def fetch_plan(cfg=None, fast=False):
     """Run `claude -p /usage`. fast=True runs it in the mirror HOME (see
     PROBE_HOME): same plan numbers, no history read, no contributors report."""
@@ -3680,18 +3745,12 @@ def fetch_plan(cfg=None, fast=False):
     # ~/.claude/projects (PROBE_PROJECT_DIR) — about 1,400 a day, forever.
     if claude not in _NO_PERSIST_UNSUPPORTED:
         argv.append("--no-session-persistence")
-    # A Windows `claude` on PATH is usually a `claude.cmd` npm shim; CreateProcess
-    # can't exec a batch file directly (WinError 193), so run it through cmd /c.
-    if IS_WINDOWS and claude.lower().endswith((".cmd", ".bat")):
-        argv = ["cmd", "/c"] + argv
-    # Once a minute, all day: run it on the efficiency cores (background QoS
-    # clamp) — it's a ~1s CLI boot nobody waits on — and skip the CLI's
-    # auto-update check and telemetry, which /usage doesn't need.
-    if os.path.exists(TASKPOLICY):
-        argv = [TASKPOLICY, "-c", "background"] + argv
+    argv = _wrap_cli(argv, claude)
+    # Skip the CLI's auto-update check and telemetry, which /usage doesn't need.
     env.update(DISABLE_AUTOUPDATER="1", DISABLE_TELEMETRY="1",
                DISABLE_ERROR_REPORTING="1")
     last = {"ok": False, "error": "could not parse /usage output"}
+    login_checked = False
     # `claude -p /usage` occasionally returns a run-stats blob instead of the
     # usage report; retry a few times so one bad response doesn't fail the cycle.
     for _ in range(3):
@@ -3699,14 +3758,7 @@ def fetch_plan(cfg=None, fast=False):
             r = subprocess.run(
                 argv,
                 stdin=subprocess.DEVNULL, capture_output=True,
-                timeout=90, env=env, cwd=CONFIG_DIR,
-                # neutral cwd above: never let claude scan a protected folder it
-                # inherited. Windows: the console-less daemon would flash a
-                # console window each poll — suppress it; and decode UTF-8 so
-                # unicode / box glyphs in the report don't mojibake.
-                **({"creationflags": subprocess.CREATE_NO_WINDOW,
-                    "encoding": "utf-8", "errors": "replace"}
-                   if IS_WINDOWS else {"text": True}))
+                timeout=90, env=env, cwd=CONFIG_DIR, **_CLI_RUN_KW)
 
             out = (r.stdout or "") + "\n" + (r.stderr or "")
             if ("--no-session-persistence" in argv
@@ -3718,7 +3770,14 @@ def fetch_plan(cfg=None, fast=False):
             res = parse_usage(out)
             if res.get("ok"):
                 return res
-            last = res
+            if res.get("cost_only") and not login_checked:
+                # The cost summary every time means the CLI's login has no plan
+                # (most often: not signed in). Retrying can't change that; say so.
+                login_checked = True
+                why = _plan_login_problem(claude, env)
+                if why:
+                    return {"ok": False, "error": why}
+            last = {k: v for k, v in res.items() if k != "cost_only"}
         except subprocess.TimeoutExpired:
             last = {"ok": False, "error": "claude /usage timed out"}
         except Exception as e:  # noqa: BLE001

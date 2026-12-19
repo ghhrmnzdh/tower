@@ -85,7 +85,13 @@ Runs these threads:
   requests, sessions, ranked `tips` {pct, text, hint}, and `top` skills /
   subagents / mcp_servers {name, pct}) — approximate, this machine only,
   shares overlap; parsed line by line and never allowed to fail `/usage`.
-  Claude Code does its own auth; we never read a token. The probe runs with
+  Claude Code does its own auth; we never read a token. `/usage` prints the
+  plan report only for a claude.ai subscription login; otherwise (not signed
+  in, an API key, a setup-token, Bedrock/Vertex) it prints the session *cost
+  summary* (`Total cost:` / `Estimated cost:`). On that, `fetch_plan` asks
+  `claude auth status` once and reports the reason in words ("claude CLI not
+  signed in — run claude, then /login") instead of retrying into "could not
+  parse". The probe runs with
   `--no-session-persistence` (it used to leave ~1,400 transcripts a day in
   `projects/<CONFIG_DIR encoded>`, which both indexes now skip). `find_claude`
   looks past the app's bare launchd PATH: `claude_path` in config.json, then
