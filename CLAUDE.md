@@ -195,6 +195,17 @@ condition (your location or your connection) recovers.
   the dashboard offers them from its toolbar's **Open Claude** menu, the TUI
   from its actions. Desktop running unguarded is amber, and its fix is the
   explicit "Relaunch guarded".
+- **Codex is fenced per app, and only when launched through the guard.** The
+  Codex desktop app lives inside ChatGPT.app (Electron + a bundled `codex
+  app-server` that makes the API calls). `open_codex` starts it with
+  `--proxy-server` *and* `HTTPS_PROXY`/`HTTP_PROXY` in its launch environment
+  (the child inherits it); a running unguarded app is only quit on an explicit
+  relaunch, like Claude Desktop. The proxy gates OpenAI hosts
+  (`is_openai_host`) with `State.codex_allowed()`: fail-closed on the same geo
+  confirmation as Claude, but without the Anthropic path probes. Never edit
+  `~/.codex/config.toml` or the shell to route it, and the `codex` CLI is not
+  covered (run it with `HTTPS_PROXY` set yourself). Observation of Codex threads
+  (`CodexWatcher`) is read-only and independent of the fence.
 - **Daemon is single-instance** (`flock` on `~/.tower/daemon.lock`).
 - **Front-ends are thin:** read `~/.tower/state.json`, write `cmd/*.json`.
   All logic lives in the daemon. Keep the app and TUI feature-matched

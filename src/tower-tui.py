@@ -242,6 +242,8 @@ def model_label(sess):
     """Model + effort as the app shows it: "Opus 5.5 · High". Version is parsed
     from the model id (numeric runs, dropping a yyyymmdd date suffix); effort is
     the daemon's compact label. Effort omitted when unknown."""
+    if sess.get("agent") == "codex":     # not a Claude id: show it as given
+        return f"Codex · {sess.get('model') or 'unknown'}"
     base = model_name(sess.get("model") or sess.get("model_family"))
     mid = (sess.get("model") or "").lower().split("[", 1)[0]   # drop "[1m]" etc.
     nums, cur = [], ""
@@ -705,6 +707,19 @@ def open_desktop(win, s):
         send({"cmd": "desktop", "relaunch": True})
     else:
         send({"cmd": "desktop"})
+
+
+def open_codex(win, s):
+    d = (s.get("apps") or {}).get("codex") or {}
+    if not d.get("installed"):
+        return
+    if d.get("running") and not d.get("guarded"):
+        if not confirm(win, "Quit the Codex app (ChatGPT) and reopen it through "
+                            "the guard? Running Codex tasks will stop."):
+            return
+        send({"cmd": "codex", "relaunch": True})
+    else:
+        send({"cmd": "codex"})
 
 
 # --------------------------------------------------------------------------- #
@@ -3467,6 +3482,15 @@ def _desk_val(s):
     return "guarded" if d.get("guarded") else "UNGUARDED"
 
 
+def _codex_val(s):
+    d = (s.get("apps") or {}).get("codex") or {}
+    if not d.get("installed"):
+        return "not installed"
+    if not d.get("running"):
+        return ""
+    return "guarded" if d.get("guarded") else "UNGUARDED"
+
+
 def _web_val(s):
     w = web_state(s)
     if not w.get("available"):
@@ -3486,6 +3510,12 @@ def _menu_note(key, s):
         return "Claude Desktop isn't installed on this " + DEVICE
     if key == "desktop" and _desk_val(s) == "UNGUARDED":
         return "quits Desktop and reopens it through the guard (asks first)"
+    if key == "codex" and _codex_val(s) == "not installed":
+        return "the Codex app (ChatGPT) isn't installed on this " + DEVICE
+    if key == "codex" and _codex_val(s) == "UNGUARDED":
+        return "quits the app and reopens it through the guard (asks first)"
+    if key == "codex":
+        return "fences the whole ChatGPT app, Codex included; the CLI isn't covered"
     return ""
 
 
@@ -3528,6 +3558,10 @@ def actions_menu(win):
                              if _desk_val(s) == "UNGUARDED"
                              else "Open Claude Desktop through the guard"),
                  _desk_val(s)),
+                ("codex", ("Relaunch Codex through the guard"
+                           if _codex_val(s) == "UNGUARDED"
+                           else "Open Codex through the guard"),
+                 _codex_val(s)),
                 ("web", "Open Claude on the web through the guard", _web_val(s)),
                 ("recheck", "Re-check location now", ""),
                 ("speedtest", "Run internet speed test", spval),
@@ -3621,6 +3655,8 @@ def actions_menu(win):
                     send({"cmd": "keepawake", "on": nxt != "off", "mode": nxt})
                 elif key == "desktop":
                     open_desktop(win, s)
+                elif key == "codex":
+                    open_codex(win, s)
                 elif key == "web":
                     open_web(s)
                 elif key == "recheck":
