@@ -48,11 +48,28 @@ func menubarDescription(for model: TowerModel) -> String {
 enum MenubarBadge {
     static let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
 
-    static func title(urgent: Int, failed: Bool, pct: Int?) -> NSAttributedString {
+    /// One account in the bar: its monogram in its own tone, then its number.
+    struct Account {
+        let letter: String
+        let tone: NSColor
+        let pct: Int
+        let name: String
+        var slotKey: String { tone.description }
+    }
+
+    static func title(urgent: Int, failed: Bool, pct: Int?,
+                      accounts: [Account] = []) -> NSAttributedString {
         let s = NSMutableAttributedString(string: " ")
         if urgent > 0 {
             s.append(attachment(pill(urgent, color: failed ? .systemRed : .systemOrange)))
-            if pct != nil { s.append(NSAttributedString(string: "  ")) }
+            if pct != nil || !accounts.isEmpty { s.append(NSAttributedString(string: "  ")) }
+        }
+        for (i, a) in accounts.enumerated() {
+            if i > 0 { s.append(NSAttributedString(string: "  ")) }
+            s.append(attachment(monogram(a.letter, tone: a.tone)))
+            s.append(NSAttributedString(string: " \(a.pct)%", attributes: [
+                .font: font, .foregroundColor: levelNSColor(a.pct),
+            ]))
         }
         if let pct {
             let color = levelNSColor(pct)
@@ -88,6 +105,22 @@ enum MenubarBadge {
             (text as NSString).draw(at: NSPoint(x: (r.width - ts.width) / 2,
                                                 y: (r.height - ts.height) / 2 + 0.5),
                                     withAttributes: attrs)
+            return true
+        }
+    }
+
+    /// The account's monogram — the same lettered disc its card wears.
+    private static func monogram(_ letter: String, tone: NSColor) -> NSImage {
+        let d: CGFloat = 14
+        let f = NSFont.systemFont(ofSize: 8.5, weight: .bold)
+        let attrs: [NSAttributedString.Key: Any] = [.font: f, .foregroundColor: NSColor.white]
+        return NSImage(size: NSSize(width: d, height: d), flipped: false) { r in
+            tone.setFill()
+            NSBezierPath(ovalIn: r).fill()
+            let ts = (letter as NSString).size(withAttributes: attrs)
+            (letter as NSString).draw(at: NSPoint(x: (r.width - ts.width) / 2,
+                                                  y: (r.height - ts.height) / 2 + 0.25),
+                                      withAttributes: attrs)
             return true
         }
     }

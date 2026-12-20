@@ -87,6 +87,16 @@ itself is.
   retry budget, the fd limit and the reset rule, the quit relay). The night is
   illustrative; the before/after figures are Tower's real limits and
   timeouts. A fix's story reads in the caption under the figure, never over it.
+- **Accounts is a strip that fills once.** `#accounts` shows the top of the
+  popover with two Claude accounts side by side (Personal · Max 20× as `c`,
+  Work · Team as `cw`), each with its session ring, week bar, reset times and
+  its own agents from the working day. It is plain HTML and CSS: the card's
+  reveal (`.in`) draws the rings and bars to their value with one transition
+  each, no loop, and Reduce Motion or `?motion=calm` shows it filled. A
+  double-click renames an account, as it does in the app (empty brings the
+  derived name back). The emails are placeholders (`example.com`); keep them
+  that way. Below it, three steps and the alias line most people already
+  have. Behavior it describes lives in `docs/ACCOUNTS.md`.
 - **Contributors are real.** `#people` names everyone in GitHub's contributor
   list, with the avatar GitHub serves (saved here, no third-party origin) and
   what they built. Add a card when a new contributor lands (the grid holds

@@ -157,6 +157,25 @@ usage, in the popover's fixed attention order. Middle-click opens the panel
 directly, and so does launching Tower again while it runs. Closing the panel
 never stops the guard.
 
+**Several Claude accounts.** When the daemon finds more than one Claude config
+dir (`claude`, `cw` = `CLAUDE_CONFIG_DIR=~/.claude-work claude` — see
+docs/ACCOUNTS.md), the menu gains a section with one row per account —
+`Work (cw) · Team — session 20% · week 85%  ·  1 at work · 1 needs you`, or
+honestly *not signed in* / *usage paused (connection | location)* /
+*fetching usage…* — each with a submenu: **Rename…** (a small dialog; empty
+restores the derived name), **Sign in…** (the daemon opens Claude's own
+`claude auth login` where it can; on most Linux desktops it can't, so you get the command
+with a **Copy** button) and **Copy launch command**. **Add a Claude account…**
+names a new one; the daemon creates `~/.claude-<name>`, routes and hooks it,
+and the dialog hands you the `alias …` line for your shell rc, copyable. With
+several accounts, agent rows carry the account's alias (`[cw] billing-api —
+…`); Codex rows carry none. With one account the menu is as before (plus *Add
+a Claude account…* once the daemon knows accounts).
+
+Usage shows "paused" only while the guard is actually holding Claude (routed,
+enforcing, not passing) or the daemon gates it — switch the guard off and the
+real limits come back, no need to quit Tower.
+
 As in the macOS menu bar, the number beside the radar counts only what needs
 you: a failure, an approval, a question. A finished turn is listed ("your
 turn") but never counted. Notifications follow the app: on →failed, →needs

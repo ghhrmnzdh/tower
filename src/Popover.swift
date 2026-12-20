@@ -45,7 +45,9 @@ struct PopoverView: View {
             case .location: return showLocation
             case .apps: return showApps && model.hasClaudeApps
             case .keepawake: return showKeepAwake
-            case .plan: return showPlan
+            // Several accounts: each card carries its own limits — no
+            // second, primary-only plan block below.
+            case .plan: return showPlan && !model.multiAccount
             }
         }
     }
@@ -53,6 +55,12 @@ struct PopoverView: View {
     var body: some View {
         VStack(spacing: 0) {
             PopHeader(model: model)
+            // Several Claude accounts: each one's limits and agents, pinned at
+            // the top. One account → nothing here; the popover is as it was.
+            if model.alive && model.multiAccount {
+                AccountsStrip(model: model)
+                    .transition(.opacity)
+            }
             if !model.alive {
                 HStack(spacing: 8) {
                     Spinner(.small)
@@ -119,6 +127,7 @@ struct PopoverView: View {
         .toggleStyle(.tower)
         .environment(\.surfaceVisible, isPreview ? hostVisible : model.popoverVisible)
         .animation(.tower(TowerDesign.Motion.settle, reduced: reduceMotion), value: model.alive)
+        .animation(.tower(TowerDesign.Motion.settle, reduced: reduceMotion), value: model.multiAccount)
         .modifier(ConditionalDanger(model: model, active: !isPreview))
     }
 
@@ -155,7 +164,7 @@ private struct ConditionalDanger: ViewModifier {
     let model: TowerModel
     let active: Bool
     func body(content: Content) -> some View {
-        if active { content.dangerAlerts(model) } else { content }
+        if active { content.dangerAlerts(model, surface: .popover) } else { content }
     }
 }
 
@@ -209,7 +218,7 @@ struct PopHeader: View {
                 }
             }
             Spacer(minLength: 8)
-            Toggle("", isOn: Binding(get: { routed }, set: { model.setRouting($0) }))
+            Toggle("", isOn: Binding(get: { routed }, set: { model.setRouting($0, from: .popover) }))
                 .labelsHidden().toggleStyle(.tower).controlSize(.small)
                 .help("Route Claude through the guard")
         }
@@ -338,9 +347,11 @@ struct AgentsSection: View {
     @AppStorage(PopPref.resting) private var restingVisible = true
 
     var body: some View {
-        let needs = model.needsYou
-        let working = model.workingAgents
-        let resting = model.resting
+        // A tapped account card narrows the list to that account's agents —
+        // filtered in place, never reordered.
+        let needs = model.filtered(model.needsYou)
+        let working = model.filtered(model.workingAgents)
+        let resting = model.filtered(model.resting)
         let summaryInfo = model.state?.agents?.summary
         let hasAgentsKey = model.state?.agents != nil
 
@@ -361,6 +372,12 @@ struct AgentsSection: View {
                 }
                 .padding(.horizontal, TowerDesign.Size.padH)
                 .padding(.top, 8).padding(.bottom, 4)
+
+                if model.activeAccountFilter != nil {
+                    AccountFilterPill(model: model)
+                        .padding(.horizontal, TowerDesign.Size.padH - 2)
+                        .padding(.bottom, 4)
+                }
 
                 ForEach(needs) { s in
                     NeedsYouRow(model: model, session: s)
@@ -388,12 +405,18 @@ struct AgentsSection: View {
                 }
 
                 if needs.isEmpty && working.isEmpty {
-                    EmptyState(anyResting: restingVisible && !resting.isEmpty)
+                    if let a = model.activeAccountFilter {
+                        Text("No \(a.displayName) agent is working right now.")
+                            .font(TowerDesign.Font.activity).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity).padding(.vertical, 12)
+                    } else {
+                        EmptyState(anyResting: restingVisible && !resting.isEmpty)
+                    }
                 }
 
                 if restingVisible && !resting.isEmpty {
                     DisclosureGroup(isExpanded: $showResting) {
-                        ForEach(resting) { s in RestingRow(session: s).towerRow() }
+                        ForEach(resting) { s in RestingRow(model: model, session: s).towerRow() }
                     } label: {
                         Text("Resting · \(resting.count)")
                             .font(TowerDesign.Font.activity).foregroundStyle(.tertiary)
@@ -408,7 +431,8 @@ struct AgentsSection: View {
         .animation(.tower(TowerDesign.Motion.reorder, reduced: reduceMotion),
                    value: needs.map { $0.id + ($0.status ?? "") } + ["|"]
                         + working.map(\.id) + ["|"] + resting.map(\.id)
-                        + model.collisions.map(\.id) + ["\(showResting)"])
+                        + model.collisions.map(\.id) + ["\(showResting)"]
+                        + [model.activeAccountFilter?.id ?? ""])
     }
 
     /// Only what actually needs you is called "needs you"; a finished turn is
@@ -451,6 +475,7 @@ struct NeedsYouRow: View {
                         .font(TowerDesign.Font.rowTitle.weight(.medium))
                         .foregroundStyle(.primary)      // the name: one color
                         .lineLimit(1)
+                    AccountTag(model: model, session: session)
                     ModelMeta(session: session)
                     UnguardedChip(model: model, session: session)
                 }
@@ -630,6 +655,7 @@ struct AgentRow: View {
                             .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
                             .layoutPriority(1)
+                        AccountTag(model: model, session: session)
                         ModelMeta(session: session)
                         UnguardedChip(model: model, session: session)
                         if session.health?.level == "warn" {
@@ -715,6 +741,7 @@ struct ModelMeta: View {
 }
 
 struct RestingRow: View {
+    @ObservedObject var model: TowerModel
     let session: GAgentSession
     var body: some View {
         HStack(spacing: 8) {
@@ -722,6 +749,7 @@ struct RestingRow: View {
                 .foregroundStyle(.tertiary).frame(width: 22)
             Text(session.project_name ?? "agent")
                 .font(TowerDesign.Font.activity).foregroundStyle(.tertiary)
+            AccountTag(model: model, session: session).opacity(0.7)
             Spacer()
             Text(agoString(sinceEpoch: session.last_activity ?? 0))
                 .font(TowerDesign.Font.counter).foregroundStyle(.quaternary)
@@ -983,6 +1011,21 @@ struct ClaudeAppsSection: View {
                     onHide: hide
                 ) { ClaudeLaunch.desktop(model) }
             }
+            // Codex: a launcher through the same fence. Running unguarded is the
+            // normal state for anyone not using the fence — never amber here.
+            if let c = apps?.codex, c.installed == true {
+                ClaudeAppRow(
+                    icon: .app(ClaudeLaunch.codexApp),
+                    title: "Codex",
+                    line: ClaudeLaunch.codexLine(c),
+                    warn: false,
+                    action: ClaudeLaunch.codexAction(c),
+                    help: c.running == true && c.guarded != true
+                        ? "Quit Codex and reopen it through Tower"
+                        : "Open the Codex app through the guard",
+                    onHide: hide
+                ) { ClaudeLaunch.codex(model) }
+            }
             if let w = apps?.web, w.available == true {
                 ClaudeAppRow(
                     icon: .app(ClaudeLaunch.browserApp(w)),
@@ -1026,6 +1069,28 @@ enum ClaudeLaunch {
                     "relaunch": d?.running == true && d?.guarded != true])
     }
     static func web(_ model: TowerModel) { model.send(["cmd": "web"]) }
+
+    // Codex — the Codex desktop app ships inside ChatGPT.app.
+    static let codexApp = "/Applications/ChatGPT.app"
+    static func codexLine(_ c: GApps.Desktop) -> String {
+        if c.running != true { return "The Codex app, through the guard" }
+        return c.guarded == true ? "Guarded — its agent goes through Tower"
+                                 : "Running directly — relaunch to guard it"
+    }
+    static func codexAction(_ c: GApps.Desktop) -> String {
+        if c.running != true { return "Open" }
+        return c.guarded == true ? "Show" : "Relaunch guarded"
+    }
+    /// Same rule as Desktop: only an explicit click on a running, unguarded
+    /// Codex quits it to reopen through the guard.
+    static func codex(_ model: TowerModel) {
+        let c = model.state?.apps?.codex
+        if c?.running == true && c?.guarded != true {
+            model.send(["cmd": "codex", "relaunch": true])
+        } else {
+            model.send(["cmd": "codex"])
+        }
+    }
 }
 
 struct ClaudeAppRow: View {
@@ -1214,12 +1279,25 @@ struct PlanSection: View {
     @AppStorage("dangerAt") private var danger = 85
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// With several accounts the strip already shows each one's session and
+    /// week; this section then carries only the primary's other tracked limits
+    /// (Fable), named as the primary's — never a second copy of the strip.
+    static func extraLimitsShown(_ model: TowerModel) -> Bool {
+        guard let p = model.state?.plan, p.ok == true, model.usageGate == nil else { return false }
+        return !extraLimits(p).isEmpty
+    }
+    static func extraLimits(_ p: GPlan?) -> [(label: String, bucket: GPlanBucket?)] {
+        PopPref.trackedLimits(p).filter { $0.label != "Session" && $0.label != "Weekly" && $0.bucket?.pct != nil }
+    }
+
     var body: some View {
         let plan = model.state?.plan
         let fetching = plan?.refreshing == true
+        let multi = model.multiAccount
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text("PLAN USAGE").font(TowerDesign.Font.caption.weight(.heavy))
+                Text(multi ? "PLAN USAGE · \((model.primaryAccount?.displayName ?? "Primary").uppercased())"
+                           : "PLAN USAGE").font(TowerDesign.Font.caption.weight(.heavy))
                     .tracking(0.7).foregroundStyle(.secondary)
                 Spacer()
                 if let p = plan, p.ok == true, model.usageGate == nil { Text(headerLine(p, fetching: fetching))
@@ -1233,7 +1311,7 @@ struct PlanSection: View {
                 Text("Live limits are off — no Claude runs, no permission prompts.")
                     .font(TowerDesign.Font.caption).foregroundStyle(.secondary)
             } else if let p = plan, p.ok == true {
-                let limits = PopPref.trackedLimits(p)
+                let limits = multi ? Self.extraLimits(p) : PopPref.trackedLimits(p)
                 Group {
                     if style == "bars" {
                         VStack(spacing: 9) {
@@ -1473,8 +1551,11 @@ struct SummaryCounts: View {
 /// honest why — the connection or the location — and that it comes back alone.
 struct UsagePaused: View {
     @ObservedObject var model: TowerModel
+    /// Whose usage is paused — the primary's top-level plan unless an account's.
+    var plan: GPlan?? = nil
     var body: some View {
-        let net = model.state?.plan?.gate_reason == "net" || model.state?.guardInfo?.net_ok == false
+        let p = plan ?? model.state?.plan
+        let net = model.usageGateIsNet(p)
         let amber = Color(nsColor: .systemOrange)
         HStack(spacing: 11) {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -1493,7 +1574,7 @@ struct UsagePaused: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .help(model.usageGate?.detail ?? "")
+        .help(model.usageGate(for: p)?.detail ?? "")
         .transition(.opacity)
     }
 }

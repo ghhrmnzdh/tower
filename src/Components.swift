@@ -33,34 +33,51 @@ extension View { func shimmer(_ active: Bool) -> some View { modifier(Shimmer(ac
 
 // Two-stage confirmation for anything that lets Claude reach the API WITHOUT
 // the guard (route off, enforce off, quit). Wording escalates when agents are
-// working right now. Attach once to a view root; the model drives both stages.
+// working right now. Attach once per surface; the model drives both stages and
+// only the surface that asked presents them. It warns, it never blocks: two
+// clicks and the guard is off.
+//
+// Each alert's isPresented setter clears ONLY its own stage. SwiftUI calls that
+// setter after a button's action runs, so a setter that cancelled everything
+// wiped the stage-2 request stage 1 had just handed over — the second alert
+// never appeared, the switch snapped back on, and the only way to turn the
+// guard off was to quit Tower. Cancel buttons cancel; stage 1's confirm hands
+// over to stage 2 on a later runloop turn (TowerModel.confirmDangerStage1).
 struct DangerAlerts: ViewModifier {
     @ObservedObject var model: TowerModel
+    let surface: DangerSurface
     func body(content: Content) -> some View {
+        let d1 = model.danger1?.surface == surface ? model.danger1 : nil
+        let d2 = model.danger2?.surface == surface ? model.danger2 : nil
         content
-            .alert(model.danger1?.title ?? "",
-                   isPresented: Binding(get: { model.danger1 != nil },
-                                        set: { if !$0 { model.cancelDanger() } }),
-                   presenting: model.danger1) { _ in
+            .alert(d1?.title ?? "",
+                   isPresented: Binding(get: { d1 != nil },
+                                        set: { if !$0 { model.dismissDanger1() } }),
+                   presenting: d1) { d in
                 Button("Cancel", role: .cancel) { model.cancelDanger() }
-                Button(model.danger1?.confirmLabel ?? "Turn off", role: .destructive) {
+                Button(d.confirmLabel, role: .destructive) {
                     model.confirmDangerStage1()
                 }
             } message: { d in
                 Text(dangerBody(d.message))
             }
-            .alert("Are you absolutely sure?",
-                   isPresented: Binding(get: { model.danger2 != nil },
-                                        set: { if !$0 { model.cancelDanger() } }),
-                   presenting: model.danger2) { _ in
-                Button("Keep the guard on", role: .cancel) { model.cancelDanger() }
-                Button("Yes, disable protection", role: .destructive) {
-                    model.confirmDangerStage2()
-                }
-            } message: { _ in
-                Text("This lets Claude Code reach the API with NO location "
-                     + "guard — requests can go out from the wrong country. "
-                     + dangerAgentClause())
+            // Stage 2 hangs off its own (invisible) view: two alerts chained
+            // on one view can swallow the second presentation.
+            .background {
+                Color.clear
+                    .alert("Are you absolutely sure?",
+                           isPresented: Binding(get: { d2 != nil },
+                                                set: { if !$0 { model.dismissDanger2() } }),
+                           presenting: d2) { _ in
+                        Button("Keep the guard on", role: .cancel) { model.cancelDanger() }
+                        Button("Yes, disable protection", role: .destructive) {
+                            model.confirmDangerStage2()
+                        }
+                    } message: { _ in
+                        Text("This lets Claude Code reach the API with NO location "
+                             + "guard — requests can go out from the wrong country. "
+                             + dangerAgentClause())
+                    }
             }
     }
     private func dangerBody(_ base: String) -> String {
@@ -77,8 +94,8 @@ struct DangerAlerts: ViewModifier {
     }
 }
 extension View {
-    func dangerAlerts(_ model: TowerModel) -> some View {
-        modifier(DangerAlerts(model: model))
+    func dangerAlerts(_ model: TowerModel, surface: DangerSurface) -> some View {
+        modifier(DangerAlerts(model: model, surface: surface))
     }
 }
 

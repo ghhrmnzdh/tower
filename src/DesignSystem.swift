@@ -80,6 +80,40 @@ enum TowerDesign {
     }
 }
 
+// --------------------------------------------------------------------------- //
+// Account palette — one identity colour per Claude account (its `slot`, stable
+// in discovery order). Identity, never status: it marks WHOSE row or card this
+// is, on a monogram and a dot, and nothing else. Chosen clear of the amber /
+// red hold-and-danger tones, the status hues (green done, orange approval) and
+// the model accents (gold, rosso, steel, crayon); deeper in light mode so a
+// small dot still reads on white.
+// --------------------------------------------------------------------------- //
+enum AccountPalette {
+    private static let tones: [(name: String, dark: UInt32, light: UInt32)] = [
+        ("Lagoon", 0x3CC8D6, 0x0B97A8),
+        ("Iris",   0x9C8DFF, 0x6A57EC),
+        ("Orchid", 0xDB7FE2, 0xAE4BBA),
+        ("Sky",    0x5CAEFF, 0x2C7DDE),
+        ("Jade",   0x52D4A8, 0x18A076),
+        ("Blush",  0xF48FBB, 0xD3528B),
+    ]
+    private static let nsColors: [NSColor] = tones.map { t in
+        NSColor(name: NSColor.Name("TowerAccount\(t.name)")) { a in
+            let hex = a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? t.dark : t.light
+            return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+                           green: CGFloat((hex >> 8) & 0xFF) / 255,
+                           blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        }
+    }
+    private static let colors: [Color] = nsColors.map { Color(nsColor: $0) }
+    private static func index(_ slot: Int?) -> Int {
+        ((slot ?? 0) % tones.count + tones.count) % tones.count
+    }
+    static func color(_ slot: Int?) -> Color { colors[index(slot)] }
+    /// The same tone for AppKit drawing (the menu-bar badge).
+    static func nsColor(_ slot: Int?) -> NSColor { nsColors[index(slot)] }
+}
+
 // Reduce Motion: every animated view checks this and degrades — loops stop,
 // springs become short fades, count-ups set directly.
 struct MotionAware: ViewModifier {
@@ -216,6 +250,10 @@ enum PopPref {
     static let limitSession = "plan.session"
     static let limitWeek = "plan.week"
     static let limitFable = "plan.fable"
+    // Several accounts: which limits each account card shows (comma list of
+    // session,week,fable) and what the menu bar shows per account.
+    static let accountLimits = "acct.limits"
+    static let menubarAccounts = "acct.menubar"   // off | session | week | auto
 
     static let defaultOrder = "net,agents,location,apps,keepawake,plan"
 
@@ -229,7 +267,22 @@ enum PopPref {
         resting: true, density: "comfy", needsBadge: true, order: defaultOrder,
         planStyle: "rings", subagents: true, ip: true,
         limitSession: true, limitWeek: true, limitFable: true,
+        accountLimits: "week", menubarAccounts: "week",
     ]
+
+    /// The limits an account card shows: the ones picked in Settings that this
+    /// plan has (a Max plan has no session window); if none of those exist,
+    /// the first window it does have, so a card is never empty.
+    static func accountLimitRows(_ p: GPlan?) -> [(label: String, bucket: GPlanBucket)] {
+        let picked = Set((UserDefaults.standard.string(forKey: accountLimits) ?? "week")
+            .split(separator: ",").map(String.init))
+        let all: [(String, String, GPlanBucket?)] = [
+            ("session", "Session", p?.session), ("week", "Week", p?.week),
+            ("fable", "Fable", p?.fable)]
+        let have = all.compactMap { k, l, b in b?.pct != nil ? (k, l, b!) : nil }
+        let chosen = have.filter { picked.contains($0.0) }
+        return (chosen.isEmpty ? Array(have.prefix(1)) : chosen).map { ($0.1, $0.2) }
+    }
 
     /// The plan limits the user tracks, as (label, bucket) in display order.
     static func trackedLimits(_ p: GPlan?) -> [(label: String, bucket: GPlanBucket?)] {

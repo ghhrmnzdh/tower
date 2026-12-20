@@ -55,9 +55,11 @@
     "Every Claude Code agent and subagent, live: model, effort, activity, tools, time",
     "A needs-you queue: failed, needs approval, asking, then done",
     "Same-repo and same-file collision warnings between agents",
+    "Several Claude accounts side by side: each plan's limits and its agents, found from your shell aliases with no setup",
     "Real plan usage mirrored from claude -p /usage, plus a labelled local estimate",
     "Network fault isolation: your connection, or Anthropic",
     "A fail-closed country guard: held requests are pending, never failed",
+    "Turn the guard off from the main switch, confirmed twice, with usage still showing",
     "Keep the machine awake while agents work, lid closed included",
     "Open Claude Desktop and claude.ai through the guard"
   ],
@@ -72,6 +74,8 @@
     {"@type":"Question","name":"Does Tower read my Anthropic token or my traffic?","acceptedAnswer":{"@type":"Answer","text":"No. Plan usage is mirrored from Claude Code's own claude -p /usage, so Claude does its own sign-in and Tower never reads a token. The proxy tunnels HTTPS with CONNECT: it sees host names, and never decrypts what you send."}},
     {"@type":"Question","name":"How does Tower pin Claude Code to a country?","acceptedAnswer":{"@type":"Answer","text":"It runs a small local proxy and points Claude Code at it through the env block of ~/.claude/settings.json, never through your shell. A Claude request passes only when you are confirmed inside your country on a usable path to Anthropic. Otherwise it is held for a moment and answered 503 with Retry-After, so Claude waits in its own retry spinner and resumes on its own."}},
     {"@type":"Question","name":"How does Tower know what each agent is doing?","acceptedAnswer":{"@type":"Answer","text":"Through Claude Code's own hooks. Tower adds observation-only HTTP hooks next to its routing entry in settings.json, leaves your own hooks alone, and removes its entries on every exit. The endpoint always answers an empty 200: it never blocks, decides or types anything for an agent."}},
+    {"@type":"Question","name":"I use more than one Claude account. Does Tower see all of them?","acceptedAnswer":{"@type":"Answer","text":"Yes. Each Claude Code config folder is an account: ~/.claude, plus any you start with CLAUDE_CONFIG_DIR, such as alias cw='CLAUDE_CONFIG_DIR=~/.claude-work claude'. Tower finds them in your shell aliases, your config folders and the sessions already running, names each from its login, and shows every account's plan limits and agents side by side. Every one is guarded and watched the same way. Double-click a name to rename it, or add an account and sign in from Settings."}},
+    {"@type":"Question","name":"Can I turn the guard off without quitting Tower?","acceptedAnswer":{"@type":"Answer","text":"Yes. Turn off the main switch. Tower tells you how many agents are working right now and asks a second time, then the guard stays off and your plan usage keeps showing. Turning it back on is one tap."}},
     {"@type":"Question","name":"What happens if Tower quits or crashes?","acceptedAnswer":{"@type":"Answer","text":"Quitting removes the proxy from settings.json first, so new Claude sessions connect directly. Chats already pinned to the proxy keep working through a pass-through relay until they exit, and the next Tower reclaims the same port. Turning the guard off or quitting is confirmed twice."}},
     {"@type":"Question","name":"Is Tower free? Does it run on Linux and Windows?","acceptedAnswer":{"@type":"Answer","text":"Tower is free and open source. On macOS 14 or later (Apple Silicon) it is a menu bar app, a native dashboard and a terminal dashboard. Linux and Windows are community editions. On Ubuntu 22.04 to 26.04 and Debian, one .deb carries the daemon, the terminal dashboard and a radar in the top bar, and it is installed and run in CI on every release. On Windows 10/11 the daemon and the terminal dashboard are a preview: written and reviewed, but not yet run on a real Windows PC."}}
   ]
@@ -83,7 +87,7 @@
 
 <nav class="nav glass" aria-label="Tower">
   <a class="brand" href="#top"><span class="mk" data-mark-nav></span>Tower</a>
-  <span class="links"><a href="#glance">Status</a><a href="#how">How it works</a><a href="#agents">Agents</a><a href="#guard">The guard</a><a href="#everywhere">Platforms</a></span>
+  <span class="links"><a href="#glance">Status</a><a href="#how">How it works</a><a href="#agents">Agents</a><a href="#accounts">Accounts</a><a href="#guard">The guard</a><a href="#everywhere">Platforms</a></span>
   <a class="lang" href="fa/" hreflang="fa" lang="fa">فارسی</a>
   <a class="gh" href="https://github.com/ghhrmnzdh/tower" aria-label="Source on GitHub" data-sf="github"></a>
   <a class="btn" href="#install">Install</a>
@@ -219,6 +223,56 @@
   </div>
 </section>
 
+<!-- ═════════════ accounts ═════════════ -->
+<section id="accounts">
+  <div class="wrap">
+    <div class="head c"><span class="kicker rv"><i data-sf="people"></i>Accounts</span>
+      <h2 class="rv d1">Every account.<br><span class="dim">One tower.</span></h2>
+      <p class="lede rv d2">A Max plan of your own and a Team plan at work? Tower finds every Claude account you use and sets their limits side by side at the top, each with its own agents under it. Every one is guarded and watched the same way. Nothing to set up.</p></div>
+    <div class="card ac rv d2" id="accts">
+      <div class="ac-l">
+        <div class="ac-pv" dir="ltr" lang="en">
+          <div class="ac-top"><span class="rd" data-radar="clear" data-still></span><span class="col"><b>Protected</b><span>Fenced to Canada · 2 accounts guarded</span></span><span class="ac-add"><i data-sf="plus"></i>Add account</span></div>
+          <div class="ac-row">
+            <article class="ac-card" data-slot="0">
+              <div class="ac-id"><span class="ac-av">P</span><div class="ac-who"><div class="ac-l1"><b class="ac-nm" data-name="Personal" title="Double-click to rename">Personal</b><span class="ac-plan">Max 20×</span></div><span class="ac-em">you@example.com</span></div><kbd class="ac-al" title="alias c">c</kbd></div>
+              <div class="ac-lim"><div class="ac-ring"><svg viewBox="0 0 58 58"><circle class="tr" cx="29" cy="29" r="23"/><circle class="arc" cx="29" cy="29" r="23" transform="rotate(-90 29 29)" style="--off:95.38"/></svg><span class="n">34<small>%</small></span></div>
+                <div class="ac-col"><div class="ac-k"><span>Session</span><em>resets in 2h 14m</em></div><div class="ac-k"><span>Week</span><b>47%</b></div><div class="ac-bar" style="--p:47"><i></i></div><em class="ac-rs">resets in 2d 4h</em></div></div>
+              <div class="ac-ags"><div class="ac-agh">Agents<span>2 working · <span class="nyc">1 needs you</span></span></div>
+                <div class="ac-ag ny" style="--i:0"><i class="ny-i" data-sf="qbubble"></i><span class="nm">ios-app</span><span class="tm">asked you</span></div>
+                <div class="ac-ag" style="--i:1"><span class="gl" data-mark="opus" data-still></span><span class="nm">data-pipeline</span><span class="tm">38m</span></div>
+                <div class="ac-ag" style="--i:2"><span class="gl" data-mark="sonnet" data-still></span><span class="nm">infra</span><span class="tm">8m</span></div></div>
+            </article>
+            <article class="ac-card" data-slot="1">
+              <div class="ac-id"><span class="ac-av">W</span><div class="ac-who"><div class="ac-l1"><b class="ac-nm" data-name="Work" title="Double-click to rename">Work</b><span class="ac-plan">Team</span></div><span class="ac-em">you@company.example</span></div><kbd class="ac-al" title="alias cw">cw</kbd></div>
+              <div class="ac-lim"><div class="ac-ring"><svg viewBox="0 0 58 58"><circle class="tr" cx="29" cy="29" r="23"/><circle class="arc" cx="29" cy="29" r="23" transform="rotate(-90 29 29)" style="--off:118.50"/></svg><span class="n">18<small>%</small></span></div>
+                <div class="ac-col"><div class="ac-k"><span>Session</span><em>resets in 4h 02m</em></div><div class="ac-k"><span>Week</span><b>41%</b></div><div class="ac-bar" style="--p:41"><i></i></div><em class="ac-rs">resets in 5d 1h</em></div></div>
+              <div class="ac-ags"><div class="ac-agh">Agents<span>2 working</span></div>
+                <div class="ac-ag" style="--i:1"><span class="gl" data-mark="fable" data-still></span><span class="nm">ledger-api</span><span class="tm">24m</span></div>
+                <div class="ac-ag" style="--i:2"><span class="gl" data-mark="opus" data-still></span><span class="nm">checkout-web</span><span class="tm">21m</span></div></div>
+            </article>
+          </div>
+        </div>
+        <p class="small">Double-click a name to rename it. Try it.</p>
+      </div>
+      <div class="appl">
+        <div><i data-sf="gauge"></i><div><b>Each plan, its own limits</b><span>A session ring and a weekly bar from each account's own <code>/usage</code>, with when they reset. With the guard on or off.</span></div></div>
+        <div><i data-sf="radio"></i><div><b>Each agent, under its account</b><span>A chat started with <code>cw</code> sits under Work, with a count of what is working and what needs you.</span></div></div>
+        <div><i data-sf="shieldline"></i><div><b>Every account, guarded</b><span>Routing and hooks cover every config folder Tower knows. None is left unguarded, and none of their tokens is read.</span></div></div>
+      </div>
+    </div>
+    <div class="ac-how">
+      <div class="card ac-st rv"><span class="ac-n">1</span><b>Keep your aliases</b><p><code>c</code>, <code>cw</code>, whatever you type today. Tower changes nothing about how you start Claude.</p></div>
+      <div class="card ac-st rv d1"><span class="ac-n">2</span><b>Tower finds each account</b><p>In your shell aliases, your Claude config folders and the sessions already running. Each is named from its login.</p></div>
+      <div class="card ac-st rv d2"><span class="ac-n">3</span><b>Name them</b><p>Double-click a name to make it yours. A new account is two clicks in Settings: Add, then Sign in.</p></div>
+    </div>
+    <div class="ac-code rv d3">
+      <div class="cmd glass" data-copy="alias cw='CLAUDE_CONFIG_DIR=~/.claude-work claude'"><span class="p">~/.zshrc</span><code>alias cw='CLAUDE_CONFIG_DIR=<wbr>~/.claude-work claude'</code><button class="cp" type="button" aria-label="Copy the alias"><span class="cc" data-sf="copy"></span><span class="ok" data-sf="check"></span><span>Copy</span></button></div>
+      <p class="small">Already have a line like this? Tower reads it. That is the whole setup.</p>
+    </div>
+  </div>
+</section>
+
 <!-- ═════════════ make it yours ═════════════ -->
 <section id="yours">
   <div class="wrap">
@@ -259,7 +313,7 @@
       <div class="card rv"><i data-sf="hold"></i><b>503, never 403</b><p>Claude Code retries a <code>503</code> in its own spinner and the turn resumes. A <code>403</code> would end it, so Tower never sends one.</p></div>
       <div class="card rv d1"><i data-sf="lock"></i><b>It never decrypts</b><p>The proxy tunnels HTTPS with <code>CONNECT</code>. It sees host names, never what you send.</p></div>
       <div class="card rv d2"><i data-sf="plug"></i><b>A port that never moves</b><p>The same port every run, so a chat started yesterday survives a restart. After a quit, a relay keeps pinned chats alive.</p></div>
-      <div class="card rv d3"><i data-sf="two"></i><b>Off takes two yeses</b><p>Turning the guard off or quitting says how many agents are working right now, then asks again. On is one tap.</p></div>
+      <div class="card rv d3"><i data-sf="two"></i><b>Off takes two yeses</b><p>Turning the guard off or quitting says how many agents are working right now, then asks again. Then off stays off, right from the main switch. On is one tap.</p></div>
     </div>
   </div>
 </section>
@@ -288,7 +342,7 @@
     <div class="head"><span class="kicker rv"><i data-sf="gauge"></i>Usage</span>
       <h2 class="rv d1">The real number. <span class="dim">And a Mac that stays up.</span></h2></div>
     <div class="bento">
-      <div class="card c7 rv"><h3>Your plan limits, for real</h3><p>Read from Claude Code's own <code>/usage</code>, only while the guard is passing. Claude signs in; Tower never reads a token. Beside them, a local estimate at API prices, labelled as one.</p>
+      <div class="card c7 rv"><h3>Your plan limits, for real</h3><p>Read from Claude Code's own <code>/usage</code>, for every account you use, while the guard is passing or turned off: never while Claude is being held. Claude signs in; Tower never reads a token. Beside them, a local estimate at API prices, labelled as one.</p>
         <div class="bigrings" id="bigRings"></div>
         <div class="est"><span>Today <b>$44</b></span><span>This week <b>$265</b></span><span>On pace for <b>~$301</b></span><span>local estimate · API prices</span></div></div>
       <div class="card c5 rv d1"><h3>Keep awake, lid closed</h3><p>Hold the Mac awake while agents work, even with the lid shut. No password. It lets go when the work does.</p>
@@ -446,7 +500,7 @@
     <div class="hon">
       <div class="card rv"><i data-sf="shieldline"></i><b>Fail-closed</b><p>A Claude request passes only when you are confirmed in your country on a usable path. Unsure, cached or offline is held. There is no allow-through fallback.</p></div>
       <div class="card rv d1"><i data-sf="hold"></i><b>Pending, never failed</b><p>A hold answers <code>503</code> with <code>Retry-After</code>, never <code>403</code>, so Claude waits in its own spinner and the same turn resumes.</p></div>
-      <div class="card rv d2"><i data-sf="two"></i><b>Off takes two yeses</b><p>Turning the guard off or quitting warns you how many agents are working right now, then asks again. Turning it on is one tap.</p></div>
+      <div class="card rv d2"><i data-sf="two"></i><b>Off takes two yeses</b><p>Turning the guard off or quitting warns you how many agents are working right now, then asks again. No need to quit: the main switch turns it off, and usage keeps showing. Turning it on is one tap.</p></div>
       <div class="card rv"><i data-sf="key"></i><b>Your token stays yours</b><p>Usage comes from Claude's own <code>/usage</code>. The proxy sees host names and never decrypts what you send.</p></div>
       <div class="card rv d1"><i data-sf="eye"></i><b>Observes, never steers</b><p>Status comes from Claude Code's own hooks. Tower answers every one with an empty 200 and never types into a session.</p></div>
       <div class="card rv d2"><i data-sf="hush"></i><b>No permission prompts</b><p>It never reads inside Photos, Documents, Desktop or Downloads, and needs no password, lid-closed keep-awake included.</p></div>
@@ -498,6 +552,8 @@
       <details><summary>Does Tower read my Anthropic token or my traffic?</summary><p>No. Plan usage is mirrored from Claude Code's own claude -p /usage, so Claude does its own sign-in and Tower never reads a token. The proxy tunnels HTTPS with CONNECT: it sees host names, and never decrypts what you send.</p></details>
       <details><summary>How does Tower pin Claude Code to a country?</summary><p>It runs a small local proxy and points Claude Code at it through the env block of ~/.claude/settings.json, never through your shell. A Claude request passes only when you are confirmed inside your country on a usable path to Anthropic. Otherwise it is held for a moment and answered 503 with Retry-After, so Claude waits in its own retry spinner and resumes on its own.</p></details>
       <details><summary>How does Tower know what each agent is doing?</summary><p>Through Claude Code's own hooks. Tower adds observation-only HTTP hooks next to its routing entry in settings.json, leaves your own hooks alone, and removes its entries on every exit. The endpoint always answers an empty 200: it never blocks, decides or types anything for an agent.</p></details>
+      <details><summary>I use more than one Claude account. Does Tower see all of them?</summary><p>Yes. Each Claude Code config folder is an account: ~/.claude, plus any you start with CLAUDE_CONFIG_DIR, such as alias cw='CLAUDE_CONFIG_DIR=~/.claude-work claude'. Tower finds them in your shell aliases, your config folders and the sessions already running, names each from its login, and shows every account's plan limits and agents side by side. Every one is guarded and watched the same way. Double-click a name to rename it, or add an account and sign in from Settings.</p></details>
+      <details><summary>Can I turn the guard off without quitting Tower?</summary><p>Yes. Turn off the main switch. Tower tells you how many agents are working right now and asks a second time, then the guard stays off and your plan usage keeps showing. Turning it back on is one tap.</p></details>
       <details><summary>What happens if Tower quits or crashes?</summary><p>Quitting removes the proxy from settings.json first, so new Claude sessions connect directly. Chats already pinned to the proxy keep working through a pass-through relay until they exit, and the next Tower reclaims the same port. Turning the guard off or quitting is confirmed twice.</p></details>
       <details><summary>Is Tower free? Does it run on Linux and Windows?</summary><p>Tower is free and open source. On macOS 14 or later (Apple Silicon) it is a menu bar app, a native dashboard and a terminal dashboard. Linux and Windows are community editions. On Ubuntu 22.04 to 26.04 and Debian, one .deb carries the daemon, the terminal dashboard and a radar in the top bar, and it is installed and run in CI on every release. On Windows 10/11 the daemon and the terminal dashboard are a preview: written and reviewed, but not yet run on a real Windows PC.</p></details>
     </div>

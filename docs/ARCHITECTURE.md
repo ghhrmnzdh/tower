@@ -29,6 +29,12 @@ carries over. It refuses while an old legacy daemon still holds its lock.)
 
 ## The daemon — `src/towerd.py` (stdlib only)
 Runs these threads:
+- **accounts** — the Claude account registry (docs/ACCOUNTS.md): discovers
+  every config dir (`~/.claude`, `~/.claude-work`, …) with zero setup, names
+  them from `claude auth status`, keeps routing + hooks on each one's
+  settings.json, and runs one `account_plan_loop` per secondary account (its own
+  `/usage` with its `CLAUDE_CONFIG_DIR`, on its own activity). Published as
+  `state.accounts`; agent rows carry `account`.
 - **proxy** — a local HTTP/HTTPS proxy on a **sticky port** (prefers **:8888**,
   persisted as `cfg["proxy_port"]` and reused every run so a session pinned to it
   survives a daemon restart; `bind_proxy` retries the sticky port briefly before

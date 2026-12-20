@@ -16,10 +16,12 @@ stdlib only. Single instance (flock). Proxy fixed on :8888 so settings stay stab
 import atexit
 import bisect
 import errno
+import hashlib
 import json
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -56,6 +58,7 @@ if IS_LINUX:
 
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(HOME, ".tower")
+_CONFIG_DIR_REAL = os.path.realpath(CONFIG_DIR)    # once, not per hook event
 # Pre-rename state dirs, newest first (Corral, then Geo Guard). Config carries
 # over from whichever still exists (see _migrate_legacy_state_dir).
 LEGACY_CONFIG_DIRS = [os.path.join(HOME, ".corral"),
@@ -80,6 +83,14 @@ CODEX_ACTIVE_S = 900.0          # a rollout idle longer than this is history
 CODEX_TICK_S = 1.5
 CODEX_BOOT_BYTES = 768 * 1024   # tail read to learn a thread's current turn
 CODEX_FRESH_DONE_S = 120.0      # a turn that ended this recently still shows done
+CODEX_TICK_IDLE_S = 5.0         # tick when nothing is open or growing
+CODEX_TICK_ABSENT_S = 60.0      # …and when there is no ~/.codex at all
+CODEX_HOT_S = 15.0              # a file that grew this recently keeps the fast tick
+CODEX_STALL_S = 1800.0          # an open turn silent this long is settled to idle
+CODEX_DIR_RESCAN_S = 10.0       # list a day folder at least this often
+CODEX_PARSE_MAX = 256 * 1024    # never json-parse a record longer than this
+CODEX_PROMPT_MAX = 128 * 1024   # …nor a user prompt record longer than this
+CODEX_HEAD_MAX = 4 * 1024 * 1024  # session_meta (it carries the instructions)
 SETTINGS_BAK = CLAUDE_SETTINGS + ".tower.bak"
 # Tower's own `claude -p /usage` probes run with cwd=CONFIG_DIR, so Claude Code
 # files them under projects/<CONFIG_DIR with every non-alphanumeric char → "-">
@@ -281,6 +292,10 @@ class State:
         self.proxy_port = PROXY_PORT
         self.enforce = True
         self.block_all = False
+        # Opt-in Codex fence: OpenAI hosts are gated only after the user launched
+        # Codex through the guard once (open_codex persists it). Off by default,
+        # so a proxy client that merely talks to OpenAI is never held.
+        self.codex_fence = bool(cfg.get("codex_fence", False))
         # The user's routing INTENT, mirrored from cfg so the proxy honors it live.
         # The listener outlives routing, so sessions started while routed keep their
         # HTTPS_PROXY env pointed here even after a double-confirmed route-off. When
@@ -393,25 +408,37 @@ class State:
         # into another raw ECONNRESET.
         if self.path_unstable():
             return False
+        return self._geo_confirmed()
+
+    def _geo_confirmed(self):
+        """Affirmatively inside the target country, on a fresh confirmation.
+        Backstop: never keep a gate open on a confirmation we haven't refreshed
+        within GEO_MAX_AGE. A healthy geo loop refreshes every cycle (or flips to
+        ERROR, which the status check blocks); only a hung or dead loop lets an
+        "OK" reading go stale — and then we fail closed rather than trust a
+        frozen "in-country" answer."""
         if not (self.status == "OK" and self.country_cc == self.target_cc):
             return False
-        # Backstop: never keep the gate open on a confirmation we haven't
-        # refreshed within GEO_MAX_AGE. A healthy geo loop refreshes every cycle
-        # (or flips to ERROR, which the check above already blocks); only a hung
-        # or dead loop lets an "OK" reading go stale — and then we fail closed
-        # rather than trust a frozen "in-country" answer.
         m = self._geo_ok_mono
         return m is not None and (time.monotonic() - m) <= GEO_MAX_AGE
+
+    def usage_allowed(self):
+        """May Tower run `claude -p /usage` right now? It IS a Claude request, so
+        it follows the same predicate as the proxy: while the guard is enforcing
+        it needs claude_allowed(); once the user has switched the guard OFF
+        (double-confirmed route-off, or enforcement off) Claude itself goes
+        direct, and "off means off" — usage keeps working instead of staying
+        "paused" until the user quits Tower."""
+        if not self.enforce or not self.routed:
+            return True
+        return self.claude_allowed()
 
     def codex_allowed(self):
         """Fail-closed gate for Codex's OpenAI traffic: allowed ONLY while the
         location is affirmatively confirmed inside the target country (fresh
         within GEO_MAX_AGE). Unlike claude_allowed it ignores the Anthropic
         path probes — they describe a different edge."""
-        if not (self.status == "OK" and self.country_cc == self.target_cc):
-            return False
-        m = self._geo_ok_mono
-        return m is not None and (time.monotonic() - m) <= GEO_MAX_AGE
+        return self._geo_confirmed()
 
     def should_block(self, claude, codex=False):
         # enforce off, or the user turned routing off: the proxy is a pass-through.
@@ -419,14 +446,17 @@ class State:
         # like a direct, unrouted connection — off means off, not stuck-gated.
         if not self.enforce or not self.routed:
             return False
-        # Non-Claude traffic passes untouched unless block_all is set — we only
-        # ever police Claude Code's own requests.
-        if codex and not claude:
+        # Fail-closed: block whenever a real Claude request wouldn't be allowed
+        # (block_all polices every host to the same, strictest gate).
+        if claude or self.block_all:
+            return not self.claude_allowed()
+        # OpenAI hosts are gated only once the user opted into the Codex fence
+        # (open_codex); until then they pass like any non-Claude traffic.
+        if codex and self.codex_fence:
             return not self.codex_allowed()
-        if not claude and not self.block_all:
-            return False
-        # Fail-closed: block whenever a real Claude request wouldn't be allowed.
-        return not self.claude_allowed()
+        # Non-Claude traffic passes untouched — we only police Claude Code's
+        # own requests (and, opted in, Codex's).
+        return False
 
     def record(self, host, claude, blocked, codex=False):
         with self.lock:
@@ -850,7 +880,11 @@ def _decide_block(conn, state, host):
     # bubbling up as an error. Non-Claude blocked traffic (block_all) isn't
     # worth holding for — only give Claude the grace window.
     if claude or codex:
-        state.note_hold(1)          # light the 'reconnecting' shimmer in the UIs
+        # Only a held CLAUDE request lights the 'reconnecting' shimmer and
+        # keep-awake (retry_pending): a fenced Chromium app's background polling
+        # must not, whenever geo is merely unconfirmed.
+        if claude:
+            state.note_hold(1)
         try:
             waited, ramp = 0.0, iter(BLOCK_POLL_RAMP)
             while waited < BLOCK_HOLD_S and not state.stop.is_set():
@@ -861,12 +895,13 @@ def _decide_block(conn, state, host):
                     state.record(host, claude, blocked=False, codex=codex)
                     return False
         finally:
-            state.note_hold(-1)
+            if claude:
+                state.note_hold(-1)
 
     # Still blocked. Report it as a *retryable* condition, not a 403, so Claude
     # backs off and waits for a usable path instead of tearing down the session.
     state.record(host, claude, blocked=True, codex=codex)
-    if codex:
+    if codex and not state.block_all:
         reason = (b"location not confirmed" if state.status != "OK"
                   else b"outside target country")
     elif state.path_unstable():
@@ -1807,7 +1842,9 @@ def apps_snapshot(state, agents):
                   "running": bool(cdx),
                   "guarded": (all(flag in d["args"] for d in cdx)
                               if cdx else None),
-                  "pid": cdx[0]["pid"] if cdx else None},
+                  "pid": cdx[0]["pid"] if cdx else None,
+                  # The opt-in OpenAI-host fence is on (set by open_codex).
+                  "fence": bool(state.codex_fence)},
     }
 
 
@@ -1883,6 +1920,12 @@ def open_codex(state, agents, relaunch=False):
                 return {"ok": False, "error": "the Codex app didn't quit"}
             time.sleep(0.2)
         running = []
+    # Opting in: from here on OpenAI hosts are gated. Set and persisted BEFORE
+    # the launch, so the app's very first request is already policed.
+    if not state.codex_fence:
+        state.codex_fence = True
+        state.cfg["codex_fence"] = True
+        save_config(state.cfg)
     proxy = f"http://127.0.0.1:{state.proxy_port}"
     argv = ["open", "-a", app]
     if not running:
@@ -1947,11 +1990,13 @@ class _LibProc:
         self._argmax = v.value or 1 << 20
         self._argbuf = ctypes.create_string_buffer(self._argmax)
         self._bsd = ctypes.create_string_buffer(self.BSDINFO_SIZE)
-        self._args = {}         # (pid, start) -> (kind, argv), or None (not ours)
+        self._args = {}         # (pid, start) -> (kind, argv[, cfgdir]), or None
+        self._last_cfgdir = None    # CLAUDE_CONFIG_DIR of the last _argv read
         self.apps = {"desktop": [], "web": [], "codex": []}   # Claude Desktop / web window
         self._ttys = {}         # st_rdev -> "ttys001"
 
     def _argv(self, pid):
+        self._last_cfgdir = None
         c = self._c
         mib = (c.c_int * 3)(1, 49, pid)         # CTL_KERN, KERN_PROCARGS2
         n = c.c_size_t(self._argmax)
@@ -1963,8 +2008,15 @@ class _LibProc:
         argc = int.from_bytes(raw[:4], "little")
         rest = raw[4:]
         rest = rest[rest.find(b"\0"):].lstrip(b"\0")   # skip exec path + pad
-        return " ".join(a.decode("utf-8", "replace")
-                        for a in rest.split(b"\0")[:argc])
+        parts = rest.split(b"\0")
+        # The environment follows argv in the same buffer: keep the one variable
+        # that says which Claude account (config dir) this process runs under.
+        self._last_cfgdir = None
+        for e in parts[argc:argc + 512]:
+            if e.startswith(b"CLAUDE_CONFIG_DIR="):
+                self._last_cfgdir = e[18:].decode("utf-8", "replace") or None
+                break
+        return " ".join(a.decode("utf-8", "replace") for a in parts[:argc])
 
     def _tty(self, dev):
         if dev == self.NODEV or dev == 0:
@@ -2004,14 +2056,14 @@ class _LibProc:
                 a = self._argv(pid)
                 exe = a.split(None, 1)[0] if a else ""
                 if os.path.basename(exe) in ("claude", "claude.exe"):
-                    self._args[key] = ("cli", a)
+                    self._args[key] = ("cli", a, self._last_cfgdir)
                 else:
                     kind = _guarded_app_kind(a)
                     self._args[key] = (kind, a) if kind else None
             hit = self._args[key]
             if not hit:
                 continue
-            kind, args = hit
+            kind, args = hit[0], hit[1]
             if kind != "cli":
                 apps[kind].append({"pid": pid, "args": args,
                                    "lstart": float(start)})
@@ -2023,7 +2075,7 @@ class _LibProc:
                 "ppid": int.from_bytes(raw[16:20], "little"),
                 "tty": self._tty(int.from_bytes(raw[108:112], "little")),
                 "stopped": int.from_bytes(raw[4:8], "little") == self.SSTOP,
-                "lstart": float(start), "args": args})
+                "lstart": float(start), "args": args, "config_dir": hit[2]})
         for k in [k for k in self._args if k not in live]:
             del self._args[k]
         self.apps = apps
@@ -2142,7 +2194,8 @@ class ProcScanner:
                     sid = m.group(1).lower()
             rows[pid] = {"pid": pid, "ppid": ppid, "tty": tty,
                          "lstart": lstart, "kind": kind, "session_id": sid,
-                         "transcript": transcript, "stopped": stopped}
+                         "transcript": transcript, "stopped": stopped,
+                         "config_dir": e.get("config_dir")}
         for p in rows.values():
             if p["kind"]:
                 continue
@@ -2372,6 +2425,7 @@ class AgentMonitor:
 
     def __init__(self, state):
         self.state = state
+        self.accounts = None        # Accounts registry (set in main)
         self.lock = threading.Lock()
         self.procs = ProcScanner()
         self._procs_cache = {}
@@ -2404,22 +2458,55 @@ class AgentMonitor:
 
     # -- events (proxy thread) -------------------------------------------- #
     def on_event(self, ev, agent="claude"):
-        name, sid = ev.get("hook_event_name"), ev.get("session_id")
-        if not name or not sid:
-            self.hook_errors += 1
-            return
-        cwd = ev.get("cwd")
-        if cwd and os.path.realpath(cwd) == os.path.realpath(CONFIG_DIR):
-            return                      # Tower's own `claude -p /usage` probe
-        if agent == "claude":
-            self.state.claude_activity += 1     # plan_loop: usage may have moved
+        self.on_events((ev,), agent)
+
+    def on_events(self, evs, agent="claude", touch=(), drop=()):
+        """Apply a batch of hook-shaped events under one lock, one rebuild and
+        one publish (the Codex watcher hands over a whole tick at once).
+        `touch`: session ids whose source moved without a meaningful event (a
+        Codex rollout grew) — keeps them from reading as stalled. `drop`:
+        session ids the source has retired — removed outright."""
         now = time.time()
+        todo = []
+        for ev in evs:
+            name, sid = ev.get("hook_event_name"), ev.get("session_id")
+            if not name or not sid:
+                self.hook_errors += 1
+                continue
+            cwd = ev.get("cwd")
+            if cwd and os.path.realpath(cwd) == _CONFIG_DIR_REAL:
+                continue                # Tower's own `claude -p /usage` probe
+            acct = None
+            if agent == "claude":
+                # Which Claude account (config dir) is this? From the transcript
+                # path's prefix — a string match, no I/O. Usage may have moved
+                # for THAT account only: the primary's plan_loop watches
+                # claude_activity, a secondary account its own counter. Codex
+                # events never count as Claude plan activity.
+                reg = self.accounts
+                acct = reg.attribute(ev.get("transcript_path")) if reg else None
+                if reg is None or acct is None or reg.is_primary(acct):
+                    self.state.claude_activity += 1
+                else:
+                    reg.bump(acct)
+            todo.append((name, sid, ev, acct))
+        if not todo and not touch and not drop:
+            return
         with self.lock:
-            s = self._sess.get(sid)
-            if s is None:
-                s = self._sess[sid] = self._new(sid, now)
-                s["agent"] = agent
-            self._apply(s, name, ev, now)
+            for name, sid, ev, acct in todo:
+                s = self._sess.get(sid)
+                if s is None:
+                    s = self._sess[sid] = self._new(sid, now)
+                    s["agent"] = agent
+                if acct and not s.get("account"):
+                    s["account"] = acct
+                self._apply(s, name, ev, now)
+            for sid in touch:
+                s = self._sess.get(sid)
+                if s is not None:
+                    s["last"] = now
+            for sid in drop:
+                self._sess.pop(sid, None)
             self._rebuild(now)
         self.state._publish.set()       # front-ends see it within milliseconds
 
@@ -2596,7 +2683,9 @@ class AgentMonitor:
                 s["awaiting_subs"] = True
                 s["activity"] = f"waiting on {running} subagent{'s' if running != 1 else ''}…"
             else:
-                outcome = _finished(msg)
+                # Codex's final message is a summary, not Claude's closing line:
+                # never parse it for a failure ("Failed: …" is just prose there).
+                outcome = "done" if s.get("agent") == "codex" else _finished(msg)
                 s["activity"] = "wrapping up…"
                 if outcome == "failed":
                     s["activity"] = None
@@ -2799,9 +2888,14 @@ class AgentMonitor:
         # while routing is on; pinned = live agents still guarded by a proxy the
         # user has since turned off. Only definite verdicts count.
         routed_now = bool(self.state.routed and self.state.routing_now)
-        live = [r for r in rows if r.get("pid") and r["status"] != "gone"]
+        # Codex rows are observed, never guarded: out of the coverage counts.
+        live = [r for r in rows if r.get("pid") and r["status"] != "gone"
+                and r.get("agent") != "codex"]
         summary = {
             "working": len(working), "needs_you": len(needs),
+            # Danger warnings speak of Claude agents sending unguarded requests.
+            "working_claude": sum(1 for r in working
+                                  if r.get("agent") != "codex"),
             "done_today": self._done_today,
             "top_tier": MODEL_TIERS[max(tiers)] if tiers else None,
             "unguarded": sum(1 for r in live if r.get("guarded") is False)
@@ -2815,13 +2909,29 @@ class AgentMonitor:
                                "parse_errors": self.hook_errors,
                                "claude_versions": []}}
 
+    def _account_of(self, s, p):
+        """The row's Claude account id: what its hooks said (transcript path),
+        else its process's CLAUDE_CONFIG_DIR, else the primary. None for Codex."""
+        if s is not None and s.get("agent") == "codex":
+            return None
+        reg = self.accounts
+        if reg is None:
+            return None
+        if s is not None and s.get("account"):
+            return s["account"]
+        return reg.id_for_dir(p.get("config_dir") if p else None)
+
     def _row(self, s, p, now):
         # The session's home: its process's folder (fixed for life), else the
         # first folder it reported — not wherever a `cd` has taken it since.
         cwd = (self.procs.cwd_of(p["pid"]) if p else None) or s["cwd0"] or s["cwd"]
         git_root = self._git_root_of(cwd)
-        model = s["model"] or self._configured_model(cwd, git_root)
-        fam = _model_family(model)
+        codex = s.get("agent") == "codex"
+        # A Codex row is not a Claude session: never borrow Claude's settings
+        # for its model / effort / context, and never let it move top_tier.
+        model = s["model"] or (None if codex
+                               else self._configured_model(cwd, git_root))
+        fam = "other" if codex else _model_family(model)
         status = s["status"]
         tty = p.get("tty") if p else None
         subs = sorted(s["subs"].values(),
@@ -2830,12 +2940,14 @@ class AgentMonitor:
         return {
             "session_id": s["sid"],
             "agent": s.get("agent", "claude"),
+            "account": self._account_of(s, p),
             "pid": p["pid"] if p else None,
             "kind": p["kind"] if p else "interactive",
             "model": model,
             "model_family": fam,
-            "effort": s["effort"] or self._effort_of(cwd, git_root),
-            "context": self._ctx_tag_of(cwd, git_root, fam),
+            "effort": s["effort"] or (None if codex
+                                      else self._effort_of(cwd, git_root)),
+            "context": None if codex else self._ctx_tag_of(cwd, git_root, fam),
             "project_name": os.path.basename(cwd) if cwd else None,
             "cwd": cwd,
             "git_root": git_root,
@@ -2874,6 +2986,7 @@ class AgentMonitor:
         sid = p.get("session_id") or f"pid-{p['pid']}"
         return {
             "session_id": sid, "agent": "claude", "pid": p["pid"],
+            "account": self._account_of(None, p),
             "kind": p["kind"],
             "model": model, "model_family": _model_family(model),
             "effort": self._effort_of(cwd, git_root), "context": None,
@@ -3154,7 +3267,12 @@ class AgentMonitor:
 _CODEX_NEEDLES = (b'"task_started"', b'"task_complete"', b'"turn_aborted"',
                   b'"function_call', b'"custom_tool_call', b'"UserMessage"',
                   b'"session_meta"', b'"turn_context"',
-                  b'"thread_settings_applied"')
+                  b'"thread_settings_applied"', b'"user_message"',
+                  b'"thread_name_updated"')
+_RE_CODEX_HEAD = re.compile(
+    rb'\{"timestamp":"[^"]*","type":"([a-z_]+)"(?:,"payload":\{"type":"([A-Za-z_]+)")?')
+_RE_CODEX_FILE_ID = re.compile(
+    r"rollout-.*?-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$")
 _CODEX_SHELL = frozenset(("exec", "exec_command", "shell", "local_shell",
                           "container.exec", "bash"))
 
@@ -3246,229 +3364,344 @@ def _codex_tool_event(name, payload):
 
 
 class CodexWatcher:
-    """Reads Codex rollout files (never writes) and feeds AgentMonitor."""
+    """Reads Codex rollout files (never writes) and feeds AgentMonitor.
+
+    Cost scales with change: per tick it stats only the files it follows; a day
+    folder is listed only when its mtime moved (or every CODEX_DIR_RESCAN_S);
+    new bytes are classified from each line's head and only the few record
+    kinds a row needs are parsed — never a tool's output, which can run to
+    megabytes a line. The tick slows when nothing is open or growing, and to a
+    minute when there is no ~/.codex at all."""
 
     def __init__(self, state, agents):
         self.state = state
         self.agents = agents
-        self._off = {}              # path -> byte offset already consumed
-        self._sid = {}              # path -> thread id
-        self._cwd = {}              # path -> folder
-        self._model = {}            # path -> model
+        self._f = {}                # path -> followed-file record (see _follow)
+        self._ignore = set()        # subagent / guardian rollouts: never rows
         self._skip = {}             # path -> mtime of a file judged history
-        self._turn_open = {}        # path -> a task_started with no end yet
+        self._dirs = {}             # day dir -> (mtime_ns, listed_at)
         self._titles = {}
-        self._titles_at = 0.0
+        self._titles_sig = None     # (mtime_ns, size) of the index last read
+        self._first = True          # the first sweep after a (re)start
 
     # -- discovery ---------------------------------------------------------- #
-    def _recent_files(self, now):
-        """Rollout files touched within CODEX_ACTIVE_S. Only today's and
-        yesterday's date folders are listed (rollouts live under the day the
-        thread began, and a long thread can outlive midnight, so a file already
-        followed is always stat'd), keeping the scan cost flat as history grows."""
-        out = {}
+    def _day_dirs(self, now):
         days = []
         for back in (0, 1):
             t = time.localtime(now - back * 86400)
             days.append(os.path.join(CODEX_SESSIONS, "%04d" % t.tm_year,
                                      "%02d" % t.tm_mon, "%02d" % t.tm_mday))
-        for p in self._off:
-            days.append(os.path.dirname(p))
-        for d in dict.fromkeys(days):
+        return days
+
+    def _new_files(self, now):
+        """Rollouts touched within CODEX_ACTIVE_S that aren't followed yet.
+        Only today's and yesterday's folders, and only when the folder moved
+        (a new rollout) or CODEX_DIR_RESCAN_S passed (an old file in the same
+        folder resumed), so the scan stays flat as history grows."""
+        out = {}
+        mono = time.monotonic()
+        for d in self._day_dirs(now):
+            try:
+                mt = os.stat(d).st_mtime_ns
+            except OSError:
+                self._dirs.pop(d, None)
+                continue
+            prev = self._dirs.get(d)
+            if prev and prev[0] == mt and mono - prev[1] < CODEX_DIR_RESCAN_S:
+                continue
+            self._dirs[d] = (mt, mono)
             try:
                 with os.scandir(d) as it:
                     for e in it:
-                        if not (e.name.startswith("rollout-")
-                                and e.name.endswith(".jsonl")):
+                        p = e.path
+                        if (p in self._f or p in self._ignore
+                                or not e.name.startswith("rollout-")
+                                or not e.name.endswith(".jsonl")):
                             continue
                         try:
                             st = e.stat()
                         except OSError:
                             continue
-                        if now - st.st_mtime <= CODEX_ACTIVE_S or e.path in self._off:
-                            out[e.path] = st
+                        if now - st.st_mtime <= CODEX_ACTIVE_S:
+                            out[p] = st
             except OSError:
                 continue
+        for d in [d for d in self._dirs if d not in self._day_dirs(now)]:
+            del self._dirs[d]
         return out
 
-    def _title_of(self, sid, now):
-        """Thread name from session_index.jsonl (a bounded tail read, cached)."""
-        if now - self._titles_at > 5.0:
-            self._titles_at = now
-            try:
-                with open(CODEX_INDEX, "rb") as f:
-                    f.seek(0, os.SEEK_END)
-                    f.seek(max(0, f.tell() - 262144))
-                    for line in f.read().splitlines():
-                        try:
-                            o = json.loads(line)
-                        except ValueError:
-                            continue
-                        if o.get("id") and o.get("thread_name"):
-                            self._titles[o["id"]] = str(o["thread_name"])[:160]
-            except OSError:
-                pass
+    def _title_of(self, sid):
+        """Thread name from session_index.jsonl: re-read (a bounded tail) only
+        when a title is unknown AND the index changed since the last read."""
+        if sid in self._titles:
+            return self._titles[sid]
+        try:
+            st = os.stat(CODEX_INDEX)
+        except OSError:
+            return None
+        sig = (st.st_mtime_ns, st.st_size)
+        if sig == self._titles_sig:
+            return None
+        self._titles_sig = sig
+        try:
+            with open(CODEX_INDEX, "rb") as f:
+                f.seek(max(0, st.st_size - 262144))
+                for line in f.read().splitlines():
+                    try:
+                        o = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(o, dict) and o.get("id") and o.get("thread_name"):
+                        self._titles[o["id"]] = str(o["thread_name"])[:160]
+        except OSError:
+            pass
         return self._titles.get(sid)
 
     # -- translation -------------------------------------------------------- #
-    def _emit(self, path, name, **extra):
-        sid = self._sid.get(path)
-        if not sid:
-            return
-        ev = {"hook_event_name": name, "session_id": sid,
-              "cwd": self._cwd.get(path), "model": self._model.get(path),
-              "session_title": self._title_of(sid, time.time())}
+    def _ev(self, f, name, **extra):
+        ev = {"hook_event_name": name, "session_id": f["sid"],
+              "cwd": f["cwd"], "model": f["model"],
+              "session_title": f.get("title") or self._title_of(f["sid"])}
+        if f.get("effort"):
+            ev["effort"] = {"level": f["effort"]}
         ev.update(extra)
-        self.agents.on_event(ev, agent="codex")
+        return ev
 
-    def _handle(self, path, o, live=True):
-        """One rollout record -> zero or one hook-shaped events."""
-        typ, p = o.get("type"), o.get("payload")
-        if not isinstance(p, dict):
-            return
-        if typ == "session_meta":
-            self._sid[path] = p.get("id") or p.get("session_id") or self._sid.get(path)
-            if p.get("cwd"):
-                self._cwd[path] = p["cwd"]
-            return
+    @staticmethod
+    def _classify(line):
+        """(type, payload.type) from the line's head without parsing it. Every
+        rollout record is written `{"timestamp":…,"type":…,"payload":{"type":…`;
+        a line that doesn't start that way falls back to a parse."""
+        m = _RE_CODEX_HEAD.match(line, 0, 200)
+        if m:
+            return (m.group(1).decode(),
+                    m.group(2).decode() if m.group(2) else None)
+        return None
+
+    def _load(self, line, limit=CODEX_PARSE_MAX):
+        if len(line) > limit:
+            return None
+        try:
+            o = json.loads(line)
+        except ValueError:
+            return None
+        p = o.get("payload") if isinstance(o, dict) else None
+        return p if isinstance(p, dict) else None
+
+    def _handle(self, f, line, out, replay=False):
+        """One raw rollout line -> zero or more hook-shaped events in `out`."""
+        cls = self._classify(line)
+        if cls is None:
+            if not any(n in line for n in _CODEX_NEEDLES):
+                return
+            if b'_output"' in line[:400]:
+                cls = ("response_item", "function_call_output")
+            else:
+                p = self._load(line)
+                if p is None:
+                    return
+                try:
+                    typ = json.loads(line).get("type")
+                except ValueError:
+                    return
+                cls = (typ, p.get("type"))
+        typ, pt = cls
         if typ == "turn_context":
-            if p.get("cwd"):
-                self._cwd[path] = p["cwd"]
-            if p.get("model"):
-                self._model[path] = str(p["model"])
+            if not f["ctx_need"]:
+                return                  # one per turn is enough; skip the rest
+            f["ctx_need"] = False
+            p = self._load(line)
+            if p:
+                if p.get("cwd"):
+                    f["cwd"] = p["cwd"]
+                if p.get("model"):
+                    f["model"] = str(p["model"])
+                if p.get("effort"):
+                    f["effort"] = str(p["effort"])
             return
-        pt = p.get("type")
         if typ == "event_msg":
-            if pt == "thread_settings_applied":
-                if p.get("thread_id") and not self._sid.get(path):
-                    self._sid[path] = p["thread_id"]
-                ts = p.get("thread_settings")
-                if isinstance(ts, dict) and ts.get("model"):
-                    self._model[path] = str(ts["model"])
-            elif pt == "task_started":
-                self._turn_open[path] = True
-                self._emit(path, "UserPromptSubmit")
+            if pt == "task_started":
+                f["open"], f["ctx_need"] = True, True
+                f["stalled"] = False
+                out.append(self._ev(f, "UserPromptSubmit"))
             elif pt == "task_complete":
-                self._turn_open[path] = False
-                self._emit(path, "Stop",
-                           last_assistant_message=p.get("last_agent_message"))
+                f["open"] = False
+                if replay and self._first:
+                    return              # finished before we looked: not news
+                p = self._load(line) or {}
+                out.append(self._ev(f, "Stop", last_assistant_message=p.get(
+                    "last_agent_message")))
             elif pt == "turn_aborted":
-                self._turn_open[path] = False
-                self._emit(path, "Notification", notification_type="idle_prompt")
-            elif pt == "item_completed":
-                item = p.get("item")
+                f["open"] = False
+                out.append(self._ev(f, "Notification",
+                                    notification_type="idle_prompt"))
+            elif pt == "user_message":
+                p = self._load(line, CODEX_PROMPT_MAX)
+                prompt = _codex_user_prompt(p.get("message")) if p else None
+                if prompt and isinstance(prompt, str):
+                    out.append(self._ev(f, "UserPromptSubmit", prompt=prompt))
+            elif pt == "item_completed" and b'"UserMessage"' in line:
+                p = self._load(line, CODEX_PROMPT_MAX)
+                item = p.get("item") if p else None
                 if isinstance(item, dict) and item.get("type") == "UserMessage":
                     prompt = _codex_user_prompt(_codex_text(item.get("content")))
                     if prompt:
-                        self._emit(path, "UserPromptSubmit", prompt=prompt)
-        elif typ == "response_item":
+                        out.append(self._ev(f, "UserPromptSubmit", prompt=prompt))
+            elif pt == "thread_name_updated":
+                p = self._load(line) or {}
+                name = p.get("thread_name") or p.get("name")
+                if name:
+                    f["title"] = str(name)[:160]
+            elif pt == "thread_settings_applied":
+                p = self._load(line) or {}
+                ts = p.get("thread_settings")
+                if isinstance(ts, dict) and ts.get("model"):
+                    f["model"] = str(ts["model"])
+            return
+        if typ == "response_item":
             if pt in ("function_call", "custom_tool_call"):
+                p = self._load(line) or {"type": pt}
                 tn, ti = _codex_tool_event(p.get("name"), p)
-                self._emit(path, "PreToolUse", tool_name=tn, tool_input=ti)
+                out.append(self._ev(f, "PreToolUse", tool_name=tn, tool_input=ti))
             elif pt in ("function_call_output", "custom_tool_call_output"):
-                self._emit(path, "PostToolUse")
+                out.append(self._ev(f, "PostToolUse"))   # never parsed
 
+    # -- following ------------------------------------------------------------ #
     @staticmethod
-    def _records(raw_lines):
-        for line in raw_lines:
-            if not any(n in line for n in _CODEX_NEEDLES):
-                continue
-            try:
-                o = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(o, dict):
-                yield o
-
-    def _bootstrap(self, path, st, now):
-        """First sight of a live thread: learn its identity from the first
-        record, then replay only the turn in progress (or just ended) from the
-        file's tail, so a restart mid-run shows the right state without
-        re-announcing finished history."""
+    def _head_meta(head):
+        """(sid, cwd, ignore) from the file's first line (its session_meta)."""
         try:
-            with open(path, "rb") as f:
-                head = f.readline()
-                f.seek(0, os.SEEK_END)
-                size = f.tell()
+            o = json.loads(head)
+        except ValueError:
+            return None, None, False
+        p = o.get("payload") if isinstance(o, dict) else None
+        if not isinstance(p, dict) or o.get("type") != "session_meta":
+            return None, None, False
+        src = p.get("source")
+        ignore = bool((isinstance(src, dict) and "subagent" in src)
+                      or src == "subagent"
+                      or p.get("thread_source") == "subagent"
+                      or p.get("parent_thread_id"))
+        return p.get("id") or p.get("session_id"), p.get("cwd"), ignore
+
+    def _bootstrap(self, path, st, out):
+        """First sight of a live thread: identity from the head line and the
+        filename, then replay only the turn in progress (or one that just
+        ended) from the file's tail, so a restart mid-run shows the right state
+        without re-announcing finished history."""
+        try:
+            with open(path, "rb") as fh:
+                head = fh.readline(CODEX_HEAD_MAX)
+                size = st.st_size
                 start = max(0, size - CODEX_BOOT_BYTES)
-                f.seek(start)
-                tail = f.read()
+                fh.seek(start)
+                tail = fh.read(size - start)
         except OSError:
             return False
+        sid0, cwd, ignore = self._head_meta(head)
+        if ignore:
+            self._ignore.add(path)      # a guardian / subagent thread: for good
+            return True
+        m = _RE_CODEX_FILE_ID.search(os.path.basename(path))
+        sid = m.group(1) if m else (sid0 or os.path.basename(path))
         if start > 0:
             tail = tail.split(b"\n", 1)[-1] if b"\n" in tail else b""
             start = size - len(tail)            # now on a line boundary
         cut = tail.rfind(b"\n") + 1            # drop a partial trailing line
-        tail = tail[:cut]
-        size_done = start + cut
-        lines = tail.split(b"\n")
-        recs = list(self._records([head] + lines))
-        for o in recs:                          # identity, folder, model
-            if o.get("type") in ("session_meta", "turn_context") or \
-                    (o.get("payload") or {}).get("type") == "thread_settings_applied":
-                self._handle(path, o)
-        if not self._sid.get(path):
-            m = re.search(r"rollout-.*?-([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$", path)
-            self._sid[path] = m.group(1) if m else os.path.basename(path)
+        lines = tail[:cut].split(b"\n")
+        f = {"sid": sid, "cwd": cwd, "model": None, "effort": None,
+             "title": None, "off": start + cut, "size": size,
+             "grew": time.monotonic(), "open": False, "ctx_need": True,
+             "stalled": False}
+        # The last turn boundary in the tail decides what to replay.
         last = None
-        for i, o in enumerate(recs):
-            pt = (o.get("payload") or {}).get("type")
-            if o.get("type") == "event_msg" and pt in (
+        for i, line in enumerate(lines):
+            c = self._classify(line) if line else None
+            if c and c[0] == "event_msg" and c[1] in (
                     "task_started", "task_complete", "turn_aborted"):
-                last = (i, pt)
-        self._emit(path, "SessionStart", source="startup")
+                last = (i, c[1])
+            elif c and c[0] == "turn_context":
+                f["ctx_need"] = True
+                self._handle(f, line, [])       # model / effort / folder
+        self._f[path] = f
+        out.append(self._ev(f, "SessionStart", source="startup"))
         if last and last[1] == "task_started":
-            for o in recs[last[0]:]:
-                self._handle(path, o)
-        elif last and last[1] == "task_complete" and \
-                now - st.st_mtime <= CODEX_FRESH_DONE_S:
-            self._handle(path, recs[last[0]])
-        self._off[path] = size_done
+            f["ctx_need"] = False
+            for line in lines[last[0]:]:
+                if line:
+                    self._handle(f, line, out, replay=True)
+        elif last and last[1] == "task_complete" and not self._first and \
+                time.time() - st.st_mtime <= CODEX_FRESH_DONE_S:
+            self._handle(f, lines[last[0]], out, replay=True)
         return True
+
+    def _retire(self, path, drop):
+        f = self._f.pop(path, None)
+        if f:
+            drop.append(f["sid"])
 
     # -- loop --------------------------------------------------------------- #
     def tick(self):
-        now = time.time()
-        for path, st in self._recent_files(now).items():
-            if path not in self._off:
-                if self._skip.get(path) == st.st_mtime:
-                    continue
-                self._skip.pop(path, None)
-                if not self._bootstrap(path, st, now):
-                    self._skip[path] = st.st_mtime
+        """One sweep. Returns True while something is open or recently grew
+        (the caller ticks faster then)."""
+        now, mono = time.time(), time.monotonic()
+        out, touch, drop = [], [], []
+        hot = False
+        for path, f in list(self._f.items()):
+            try:
+                st = os.stat(path)
+            except OSError:
+                self._retire(path, drop)
                 continue
-            if st.st_size <= self._off[path]:
+            if st.st_size < f["off"]:
+                f["off"] = st.st_size   # truncated / rewritten: resume at its end
+            if st.st_size > f["off"]:
+                for line, nxt in _read_new_lines(path, f["off"]):
+                    f["off"] = nxt
+                    self._handle(f, line, out)
+                f["grew"] = mono
+                f["stalled"] = False
+                touch.append(f["sid"])
+            quiet = mono - f["grew"]
+            if f["open"]:
+                if quiet >= CODEX_STALL_S and not f["stalled"]:
+                    # A turn with no end record and no growth for half an hour
+                    # is not working: settle it quietly (no needs-you).
+                    f["stalled"] = True
+                    out.append(self._ev(f, "Notification",
+                                        notification_type="idle_prompt"))
+            elif quiet >= CODEX_ACTIVE_S:
+                self._retire(path, drop)   # history now: the row goes
                 continue
-            for line, nxt in _read_new_lines(path, self._off[path]):
-                self._off[path] = nxt
-                for o in self._records([line]):
-                    self._handle(path, o)
-        # Forget threads the monitor has dropped, so a resumed one re-bootstraps.
-        with self.agents.lock:
-            live = set(self.agents._sess)
-        for path in [p for p, sid in self._sid.items()
-                     if p in self._off and sid not in live
-                     and now - self._mtime(p) > CODEX_ACTIVE_S]:
-            for d in (self._off, self._sid, self._cwd, self._model,
-                      self._turn_open):
-                d.pop(path, None)
-
-    @staticmethod
-    def _mtime(path):
-        try:
-            return os.stat(path).st_mtime
-        except OSError:
-            return 0.0
+            hot = hot or f["open"] and not f["stalled"] or quiet < CODEX_HOT_S
+        for path, st in self._new_files(now).items():
+            if self._skip.get(path) == st.st_mtime:
+                continue
+            self._skip.pop(path, None)
+            if not self._bootstrap(path, st, out):
+                self._skip[path] = st.st_mtime
+            elif path in self._f:
+                hot = True
+        self._first = False
+        if out or drop:
+            self.agents.on_events(out, agent="codex", touch=touch, drop=drop)
+        elif touch:
+            self.agents.on_events((), agent="codex", touch=touch)
+        return hot
 
     def loop(self):
         while not self.state.stop.is_set():
+            wait = CODEX_TICK_IDLE_S
             try:
-                if os.path.isdir(CODEX_SESSIONS) \
-                        and self.state.cfg.get("codex_enabled", True):
-                    self.tick()
+                if not self.state.cfg.get("codex_enabled", True):
+                    wait = CODEX_TICK_ABSENT_S
+                elif not os.path.isdir(CODEX_SESSIONS):
+                    wait = CODEX_TICK_ABSENT_S
+                elif self.tick():
+                    wait = CODEX_TICK_S
             except Exception as e:  # noqa: BLE001
                 log(f"codex watcher error: {e}")
-            self.state.stop.wait(CODEX_TICK_S)
+            self.state.stop.wait(wait)
 
 
 # --------------------------------------------------------------------------- #
@@ -4155,13 +4388,18 @@ def _plan_login_problem(claude, env):
     return _PLAN_LOGIN_HINT.get(st.get("authMethod"))
 
 
-def fetch_plan(cfg=None, fast=False):
+def fetch_plan(cfg=None, fast=False, config_dir=None):
     """Run `claude -p /usage`. fast=True runs it in the mirror HOME (see
     PROBE_HOME): same plan numbers, no history read, no contributors report."""
     claude = find_claude(cfg)
     if not claude:
         return {"ok": False, "error": "claude CLI not found"}
     env = _claude_env(claude)
+    if config_dir:              # a secondary account: its own login and limits
+        env["CLAUDE_CONFIG_DIR"] = config_dir
+        fast = False            # the mirror can't carry a per-dir Keychain login
+    else:                       # the primary is ~/.claude, whatever started us
+        env.pop("CLAUDE_CONFIG_DIR", None)
     if fast:
         home = _sync_probe_home() if fast_probe_supported(env) else None
         if not home:
@@ -4201,13 +4439,20 @@ def fetch_plan(cfg=None, fast=False):
             res = parse_usage(out)
             if res.get("ok"):
                 return res
+            if res.get("cost_only") and fast:
+                # The mirror HOME said "no plan" — that is no verdict on the
+                # login. Hand back to plan_loop, which falls back to the full
+                # probe (and only THAT may ask how the CLI is signed in).
+                return {"ok": False, "error": res.get("error")}
             if res.get("cost_only") and not login_checked:
                 # The cost summary every time means the CLI's login has no plan
                 # (most often: not signed in). Retrying can't change that; say so.
                 login_checked = True
                 why = _plan_login_problem(claude, env)
                 if why:
-                    return {"ok": False, "error": why}
+                    # Terminal: replaces the reading wholesale (no stale numbers
+                    # under the message) and slows the schedule to the idle floor.
+                    return {"ok": False, "no_plan": True, "error": why}
             last = {k: v for k, v in res.items() if k != "cost_only"}
         except subprocess.TimeoutExpired:
             last = {"ok": False, "error": "claude /usage timed out"}
@@ -4239,7 +4484,8 @@ def _plan_resets(plan, after):
     return out
 
 
-def _plan_wait(state, last_mono, last_wall, seen, idle_s=PLAN_IDLE_S):
+def _plan_wait(state, last_mono, last_wall, seen, idle_s=PLAN_IDLE_S,
+               active_s=PLAN_ACTIVE_S):
     """Sleep until the reading taken at `last_mono` can have changed — Claude was
     used since (`seen` moved) and it is PLAN_ACTIVE_S old, a window reset, it is
     PLAN_IDLE_S old, a surface opened on a stale reading, or a forced refresh —
@@ -4257,7 +4503,7 @@ def _plan_wait(state, last_mono, last_wall, seen, idle_s=PLAN_IDLE_S):
         age = time.monotonic() - last_mono
         if age >= idle_s:
             return
-        if state.claude_activity != seen and age >= PLAN_ACTIVE_S:
+        if state.claude_activity != seen and age >= active_s:
             return
         if resets and time.time() >= min(resets) + PLAN_RESET_GRACE_S:
             return
@@ -4266,7 +4512,8 @@ def _plan_wait(state, last_mono, last_wall, seen, idle_s=PLAN_IDLE_S):
 def plan_loop(state):
     logged = None           # log a fetch outcome only when it changes
     last_full = None        # monotonic time of the last full (report) probe
-    fast_ok = fast_probe_supported()    # off for good if it ever disagrees
+    fast_ok = fast_probe_supported({})  # off for good if it ever disagrees
+    fails = 0               # consecutive failed readings → back off
     while not state.stop.is_set():
         if not state.plan_enabled:
             # Live plan-fetching off → never run claude (no Photos/Music prompts).
@@ -4275,10 +4522,11 @@ def plan_loop(state):
             if state._refreshplan.wait(2.0):
                 state._refreshplan.clear()
             continue
-        if not state.claude_allowed():
+        if not state.usage_allowed():
             # Same fail-closed gate as the proxy: `claude -p /usage` IS a Claude
-            # request, so we never run it while you're off-country or the net is
-            # unstable. Keep showing the last good reading (flagged "gated") so
+            # request, so while the guard is on we never run it off-country or on
+            # an unstable net (guard off → off means off, see usage_allowed).
+            # Keep showing the last good reading (flagged "gated") so
             # the UI stays honest instead of blanking.
             with state.lock:
                 keep = state.plan if (state.plan and state.plan.get("ok")) else {}
@@ -4322,6 +4570,11 @@ def plan_loop(state):
                         res[k] = state.plan[k]
             if res.get("ok"):
                 state.plan = res                       # fresh; flags cleared
+            elif res.get("no_plan"):
+                # Signed out / API key / Bedrock: the old numbers are no longer
+                # this login's — show the reason in words, not stale meters.
+                state.plan = {"ok": False, "no_plan": True, "refreshing": False,
+                              "error": res.get("error"), "checked": time.time()}
             elif state.plan and state.plan.get("ok"):
                 state.plan = {**state.plan, "refreshing": False,
                               "error": res.get("error")}
@@ -4336,17 +4589,648 @@ def plan_loop(state):
         # count as use. No good reading at all → retry on the active cadence.
         with state.lock:
             have = bool(state.plan and state.plan.get("ok"))
-        _plan_wait(state, time.monotonic(), time.time(),
-                   state.claude_activity if have else -1,
-                   PLAN_IDLE_FAST_S if fast_ok else PLAN_IDLE_S)
+        fails = 0 if res.get("ok") else fails + 1
+        if res.get("no_plan"):
+            # Nothing a re-probe can change until the login does: idle floor
+            # only (a refresh click or a surface opening still fetches now).
+            _plan_wait(state, time.monotonic(), time.time(),
+                       state.claude_activity, PLAN_IDLE_S, PLAN_IDLE_S)
+        else:
+            _plan_wait(state, time.monotonic(), time.time(),
+                       state.claude_activity if have else -1,
+                       PLAN_IDLE_FAST_S if fast_ok else PLAN_IDLE_S,
+                       min(PLAN_IDLE_S, PLAN_ACTIVE_S * 2 ** max(0, fails - 1)))
+
+
+# --------------------------------------------------------------------------- #
+# Accounts — every Claude config dir is an account with its own plan limits.
+# See docs/ACCOUNTS.md. Discovery is zero-setup and cheap: a few stats of the
+# shell rc files (re-parsed only when one changes), one scandir of HOME, the
+# CLAUDE_CONFIG_DIR of running claude processes and hook transcript paths.
+# Identity comes from `claude auth status` (local, ~0.2s), re-run only when the
+# account's .claude.json changes. Secondary accounts take full /usage probes on
+# their OWN activity, on a slower floor (the fast mirror can't serve them: their
+# Keychain login is keyed to the config dir's path).
+# --------------------------------------------------------------------------- #
+ACCOUNT_TICK_S = 5.0        # stat each account's .claude.json (identity changes)
+ACCOUNT_SCAN_S = 30.0       # re-discover (rc files are stat-gated)
+ACCOUNT_ID_S = 600.0        # re-read a signed-in identity at most this often
+ACCOUNT_ID_OUT_S = 10.0     # …a signed-out one (a fresh /login shows up fast)
+ACCOUNT_ID_MAX_S = 6 * 3600.0   # and at least this often regardless
+PLAN2_ACTIVE_S = 300        # secondary: full probe at most this often while used
+PLAN2_IDLE_S = 1800         # …and this often with nothing local
+PLAN2_OPEN_FRESH_S = 180    # a surface opening refetches a reading older than this
+ACCOUNT_SLOTS = 6
+_RC_FILES = (".zshrc", ".zprofile", ".zshenv", ".zlogin", ".bashrc",
+             ".bash_profile", ".bash_aliases", ".profile", ".aliases",
+             os.path.join(".config", "fish", "config.fish"))
+_RE_RC_CFGDIR = re.compile(r"""CLAUDE_CONFIG_DIR[= ](["']?)([^"'\s;)]+)\1""")
+_RE_RC_NAME = re.compile(
+    r"""^\s*(?:alias\s+([A-Za-z0-9_.+-]+)[=\s]|(?:function\s+)?([A-Za-z0-9_.+-]+)\s*\(\)"""
+    r"""|function\s+([A-Za-z0-9_.+-]+)\b)""")
+_RE_RC_PLAIN = re.compile(
+    r"""^\s*alias\s+([A-Za-z0-9_.+-]+)[=\s]+(["'])\s*(?:command\s+)?claude\b""")
+_PLAN_LABELS = {"max": "Max", "pro": "Pro", "team": "Team",
+                "enterprise": "Enterprise", "free": "Free"}
+
+
+def _expand_home(p):
+    p = p.replace("${HOME}", HOME).replace("$HOME", HOME)
+    if p.startswith("~"):
+        p = os.path.expanduser(p)
+    return p.rstrip("/") or p
+
+
+def _account_id(real):
+    return hashlib.sha256(real.encode("utf-8", "replace")).hexdigest()[:8]
+
+
+def _plan_label(st):
+    sub = str(st.get("subscriptionType") or "").lower()
+    tier = str(st.get("planTier") or "").lower()
+    if st.get("authMethod") in ("api_key", "api_key_helper"):
+        return "API key"
+    label = _PLAN_LABELS.get(sub)
+    if label == "Max":
+        m = re.search(r"(\d+)x", tier)
+        if m:
+            label = f"Max {m.group(1)}×"
+    return label
+
+
+class Accounts:
+    """The registry. Mutations happen on its own thread (and the command
+    thread, under self.lock); readers take snapshots."""
+
+    def __init__(self, state):
+        self.state = state
+        self.lock = threading.Lock()
+        self._acc = {}              # id -> account dict (internal)
+        self._prefixes = ()         # ((dir + "/", id), …) longest first
+        self._rc_sig = None         # (path, mtime) of the rc files last parsed
+        self._rc_found = {}         # dir -> alias (None if none)
+        self._rc_plain = None       # alias for plain `claude` (the primary)
+        self._pending = set()       # dirs suggested by processes / hooks
+        self._wake = threading.Event()
+        self._scan_at = 0.0
+        self.primary_id = None
+
+    # -- lookups (any thread; lock-free reads of immutable tuples) ------------ #
+    def is_primary(self, aid):
+        return aid == self.primary_id
+
+    def attribute(self, transcript_path):
+        tp = transcript_path or ""
+        if not tp:
+            return None
+        for pre, aid in self._prefixes:
+            if tp.startswith(pre):
+                return aid
+        i = tp.find("/projects/")
+        if i > 0:                           # an account we haven't met yet
+            self.suggest(tp[:i])
+        return None
+
+    def id_for_dir(self, d):
+        if not d:
+            return self.primary_id
+        d = _expand_home(d)
+        for pre, aid in self._prefixes:
+            if pre == d + "/":
+                return aid
+        self.suggest(d)
+        return None
+
+    def suggest(self, d):
+        d = _expand_home(d)
+        if d and d not in self._pending:
+            self._pending.add(d)
+            self._wake.set()
+
+    def bump(self, aid):
+        a = self._acc.get(aid)
+        if a is not None:
+            a["activity"] += 1
+
+    def refresh_all(self, force=False, opened=False):
+        for a in list(self._acc.values()):
+            if force:
+                a["force"] = True
+            if opened:
+                a["opened"] = True
+            a["ev"].set()
+        self._wake.set()
+
+    # -- discovery ------------------------------------------------------------ #
+    def _parse_rc(self):
+        sig, files = [], []
+        for name in _RC_FILES:
+            p = os.path.join(HOME, name)
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            sig.append((p, st.st_mtime, st.st_size))
+            files.append(p)
+        sig = tuple(sig)
+        if sig == self._rc_sig:
+            return
+        self._rc_sig = sig
+        found, plain = {}, []
+        for p in files:
+            try:
+                with open(p, "r", errors="replace") as f:
+                    lines = f.read(512 * 1024).splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                ls = line.strip()
+                if not ls or ls.startswith("#"):
+                    continue
+                m = _RE_RC_CFGDIR.search(line)
+                nm = _RE_RC_NAME.match(line)
+                name = next((g for g in nm.groups() if g), None) if nm else None
+                if m:
+                    d = _expand_home(m.group(2))
+                    if not found.get(d):
+                        found[d] = name
+                elif "CLAUDE_CONFIG_DIR" not in line:
+                    pm = _RE_RC_PLAIN.match(line)
+                    if pm:
+                        plain.append(pm.group(1))
+        self._rc_found = found
+        self._rc_plain = min(plain, key=len) if plain else None
+
+    def _candidates(self):
+        """{dir: alias} of every account we can see."""
+        self._parse_rc()
+        out = {os.path.join(HOME, ".claude"): self._rc_plain}
+        for d, alias in self._rc_found.items():     # your aliases, in rc order
+            out[d] = alias
+        try:
+            with os.scandir(HOME) as it:
+                for e in it:
+                    n = e.name
+                    if (n.startswith(".claude-") or n.startswith(".claude_")) \
+                            and e.is_dir(follow_symlinks=True) \
+                            and os.path.exists(os.path.join(e.path, ".claude.json")):
+                        out.setdefault(e.path, None)
+        except OSError:
+            pass
+        for d in (self.state.cfg.get("accounts") or []):
+            if isinstance(d, str):
+                out.setdefault(_expand_home(d), None)
+        # Auto-suggested dirs (a process's CLAUDE_CONFIG_DIR, a hook's
+        # transcript path) are adopted only under this HOME — routing a dir is
+        # a write to its settings.json, and only the user's own config dirs
+        # qualify. (A sandboxed test daemon thus never touches the real ones.)
+        home = os.path.realpath(HOME).rstrip("/") + "/"
+        for d in list(self._pending):
+            try:
+                ok = os.path.realpath(d).startswith(home)
+            except OSError:
+                ok = False
+            if ok:
+                out.setdefault(d, None)
+        self._pending.clear()
+        return out
+
+    def _valid(self, d):
+        try:
+            return (os.path.isdir(d) and not _is_protected(d)
+                    and not _is_protected(os.path.realpath(d)))
+        except OSError:
+            return False
+
+    def scan(self):
+        cands = self._candidates()
+        primary_real = os.path.realpath(os.path.join(HOME, ".claude"))
+        names = self.state.cfg.get("account_names") or {}
+        hidden = set(self.state.cfg.get("accounts_hidden") or [])
+        slots = self.state.cfg.setdefault("account_slots", {})
+        changed_cfg = False
+        new = []
+        with self.lock:
+            by_real = {a["real"]: a for a in self._acc.values()}
+            for d, alias in cands.items():
+                if not self._valid(d):
+                    continue
+                real = os.path.realpath(d)
+                a = by_real.get(real)
+                if a is None:
+                    primary = real == primary_real
+                    aid = _account_id(real)
+                    if real not in slots:
+                        used = set(slots.values())
+                        slots[real] = 0 if primary else next(
+                            (i for i in range(1, 99) if i not in used), 1)
+                        changed_cfg = True
+                    a = {"id": aid, "dir": d, "real": real, "primary": primary,
+                         "alias": alias, "derived": None, "email": None,
+                         "org": None, "plan_label": None, "signed_in": None,
+                         "slot": slots[real] % ACCOUNT_SLOTS, "plan": {},
+                         "activity": 0, "id_at": 0.0, "id_sig": None,
+                         "force": False, "opened": False,
+                         "ev": threading.Event(), "thread": False}
+                    self._acc[aid] = a
+                    by_real[real] = a
+                    new.append(a)
+                elif alias and not a["alias"]:
+                    a["alias"] = alias
+                a["name_custom"] = names.get(real) or None
+                a["hidden"] = (real in hidden) and not a["primary"]
+                if a["primary"]:
+                    self.primary_id = a["id"]
+            pres = []
+            for a in self._acc.values():
+                for d in (a["dir"], a["real"]):
+                    pres.append((d.rstrip("/") + "/", a["id"]))
+            self._prefixes = tuple(sorted(set(pres), key=lambda x: -len(x[0])))
+        global _EXTRA_SETTINGS
+        _EXTRA_SETTINGS = tuple(os.path.join(a["dir"], "settings.json")
+                                for a in self._acc.values() if not a["primary"])
+        if changed_cfg:
+            save_config(self.state.cfg)
+        for a in new:
+            if not a["primary"]:
+                log(f"account found: {a['dir']}"
+                    + (f" (alias {a['alias']})" if a["alias"] else ""))
+        return new
+
+    def cover(self, accts):
+        """Guard and observe accounts met after startup: their settings.json
+        gets the routing env (if the guard is on) and the hooks, right away."""
+        for a in accts:
+            if a["primary"]:
+                continue
+            path = os.path.join(a["dir"], "settings.json")
+            try:
+                if self.state.routed and proxy_is_up(self.state.proxy_port):
+                    _route_on_one(path, self.state.proxy_port)
+                _hooks_on_one(path, self.state.proxy_port)
+            except Exception as e:  # noqa: BLE001
+                log(f"account cover failed for {a['dir']}: {e}")
+
+    # -- identity --------------------------------------------------------------- #
+    def _id_file(self, a):
+        return (os.path.join(HOME, ".claude.json") if a["primary"]
+                else os.path.join(a["dir"], ".claude.json"))
+
+    def identify(self, a, force=False):
+        try:
+            st = os.stat(self._id_file(a))
+            sig = (st.st_mtime, st.st_size)
+        except OSError:
+            sig = None
+        now = time.monotonic()
+        age = now - a["id_at"]
+        floor = ACCOUNT_ID_OUT_S if a["signed_in"] is not True else ACCOUNT_ID_S
+        if not force and a["id_at"] and not (
+                (sig != a["id_sig"] and age >= floor) or age >= ACCOUNT_ID_MAX_S):
+            return
+        a["id_at"], a["id_sig"] = now, sig
+        claude = find_claude(self.state.cfg)
+        if not claude:
+            return
+        env = _claude_env(claude)
+        if a["primary"]:
+            env.pop("CLAUDE_CONFIG_DIR", None)
+        else:
+            env["CLAUDE_CONFIG_DIR"] = a["dir"]
+        env.update(DISABLE_AUTOUPDATER="1", DISABLE_TELEMETRY="1",
+                   DISABLE_ERROR_REPORTING="1")
+        try:
+            r = subprocess.run(_wrap_cli([claude, "auth", "status"], claude),
+                               stdin=subprocess.DEVNULL, capture_output=True,
+                               timeout=30, env=env, cwd=CONFIG_DIR, **_CLI_RUN_KW)
+            out = r.stdout or ""
+            info = json.loads(out[out.index("{"):out.rindex("}") + 1])
+        except Exception:  # noqa: BLE001 — older CLI: names fall back to the dir
+            return
+        if not isinstance(info, dict):
+            return
+        was = a["signed_in"]
+        a["signed_in"] = info.get("loggedIn") is not False
+        a["email"] = info.get("email") or None
+        org = info.get("orgName") or None
+        a["org"] = org
+        a["plan_label"] = _plan_label(info) if a["signed_in"] else None
+        sub = str(info.get("subscriptionType") or "").lower()
+        if org and sub in ("team", "enterprise") and \
+                not org.endswith("'s Organization"):
+            a["derived"] = org
+        elif sub in ("max", "pro", "free"):
+            a["derived"] = "Personal"
+        else:
+            a["derived"] = None
+        if was is not a["signed_in"]:
+            a["force"] = True
+            a["ev"].set()           # a fresh /login: fetch its plan now
+
+    def name_of(self, a):
+        if a.get("name_custom"):
+            return a["name_custom"]
+        if a["derived"]:
+            return a["derived"]
+        base = os.path.basename(a["dir"].rstrip("/"))
+        for pre in (".claude-", ".claude_", "claude-", "claude_"):
+            if base.startswith(pre):
+                base = base[len(pre):]
+                break
+        if a["primary"] or base in (".claude", "claude", ""):
+            return "Personal"
+        return base.replace("-", " ").replace("_", " ").strip().title() or base
+
+    # -- loop --------------------------------------------------------------------- #
+    def loop(self):
+        while not self.state.stop.is_set():
+            try:
+                now = time.monotonic()
+                if now - self._scan_at >= ACCOUNT_SCAN_S or self._pending:
+                    self._scan_at = now
+                    new = self.scan()
+                    if new:
+                        self.cover(new)
+                for a in list(self._acc.values()):
+                    if a.get("hidden"):
+                        continue
+                    self.identify(a)
+                    if not a["primary"] and not a["thread"]:
+                        a["thread"] = True
+                        threading.Thread(target=account_plan_loop,
+                                         args=(self.state, self, a),
+                                         daemon=True).start()
+            except Exception as e:  # noqa: BLE001
+                log(f"accounts error: {e}")
+            if self._wake.wait(ACCOUNT_TICK_S):
+                self._wake.clear()
+
+    # -- publish -------------------------------------------------------------- #
+    def snapshot(self, primary_plan, agent_rows, needs_ids):
+        counts = {}
+        for r in agent_rows:
+            aid = r.get("account")
+            if not aid:
+                continue
+            if r.get("status") == "gone" or r.get("dismissed"):
+                continue
+            c = counts.setdefault(aid, {"working": 0, "needs": 0, "total": 0})
+            c["total"] += 1
+            if r.get("session_id") in needs_ids:
+                c["needs"] += 1
+            elif r.get("status") in ("working", "pending_tool"):
+                c["working"] += 1
+        out = []
+        for a in sorted(self._acc.values(),
+                        key=lambda a: (not a["primary"], a["slot"], a["dir"])):
+            # Hidden accounts are published flagged, not dropped: every
+            # front-end filters them, and Settings lists them so they can be
+            # shown again.
+            home = HOME.rstrip("/") + "/"
+            short = ("~/" + a["dir"][len(home):]) if a["dir"].startswith(home) \
+                else a["dir"]
+            launch = "claude" if a["primary"] \
+                else f"CLAUDE_CONFIG_DIR={short} claude"
+            out.append({
+                "id": a["id"], "dir": a["dir"], "primary": a["primary"],
+                "name": self.name_of(a), "custom_name": bool(a.get("name_custom")),
+                "alias": a["alias"], "launch": launch,
+                "email": a["email"], "org": a["org"],
+                "plan_label": a["plan_label"], "signed_in": a["signed_in"],
+                "slot": a["slot"], "hidden": bool(a.get("hidden")),
+                "plan": primary_plan if a["primary"] else a["plan"],
+                "agents": counts.get(a["id"],
+                                     {"working": 0, "needs": 0, "total": 0}),
+            })
+        return {"multi": sum(1 for x in out if not x["hidden"]) > 1,
+                "list": out}
+
+    # -- commands --------------------------------------------------------------- #
+    def _by_id(self, aid):
+        return self._acc.get(str(aid or ""))
+
+    def rename(self, aid, name):
+        a = self._by_id(aid)
+        if not a:
+            return {"ok": False, "error": "no such account"}
+        name = " ".join(str(name or "").split())[:40]
+        names = self.state.cfg.setdefault("account_names", {})
+        if name:
+            names[a["real"]] = name
+        else:
+            names.pop(a["real"], None)
+        a["name_custom"] = name or None
+        save_config(self.state.cfg)
+        self.state._publish.set()
+        return {"ok": True, "name": self.name_of(a)}
+
+    def hide(self, aid, hidden):
+        a = self._by_id(aid)
+        if not a or a["primary"]:
+            return {"ok": False, "error": "can't hide that account"}
+        hid = set(self.state.cfg.get("accounts_hidden") or [])
+        (hid.add if hidden else hid.discard)(a["real"])
+        self.state.cfg["accounts_hidden"] = sorted(hid)
+        a["hidden"] = bool(hidden)
+        save_config(self.state.cfg)
+        self.state._publish.set()
+        return {"ok": True}
+
+    def add(self, name):
+        name = " ".join(str(name or "").split())[:40] or "Work"
+        slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "work"
+        d = os.path.join(HOME, f".claude-{slug}")
+        try:
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            # Your settings, instructions, skills and plugins come along: link
+            # them from ~/.claude (only what isn't there yet; never overwrite).
+            base = os.path.join(HOME, ".claude")
+            for n in ("settings.json", "CLAUDE.md", "skills", "agents",
+                      "commands", "plugins"):
+                src, dst = os.path.join(base, n), os.path.join(d, n)
+                if os.path.lexists(src) and not os.path.lexists(dst):
+                    os.symlink(src, dst)
+        except OSError as e:
+            return {"ok": False, "error": str(e)}
+        lst = self.state.cfg.setdefault("accounts", [])
+        if d not in lst:
+            lst.append(d)
+        self.state.cfg.setdefault("account_names", {})[os.path.realpath(d)] = name
+        save_config(self.state.cfg)
+        taken = set(self._rc_found.values()) | {self._rc_plain} | \
+            {a["alias"] for a in self._acc.values()}
+        alias = next((c for c in ("c" + slug[:1], "c" + slug[:2], "c" + slug,
+                                  "claude-" + slug)
+                      if c not in taken and not shutil.which(c)),
+                     "claude-" + slug)
+        short = "~/" + os.path.basename(d)
+        self._scan_at = 0.0
+        self._wake.set()
+        return {"ok": True, "id": _account_id(os.path.realpath(d)), "dir": d,
+                "launch": f"CLAUDE_CONFIG_DIR={short} claude",
+                "alias_line": f"alias {alias}='CLAUDE_CONFIG_DIR=$HOME/"
+                              f"{os.path.basename(d)} claude'"}
+
+    def login(self, aid):
+        a = self._by_id(aid)
+        if not a:
+            return {"ok": False, "error": "no such account"}
+        claude = find_claude(self.state.cfg) or "claude"
+        pre = "" if a["primary"] else f"CLAUDE_CONFIG_DIR={shlex.quote(a['dir'])} "
+        command = f"{pre}{shlex.quote(claude)} auth login"
+        a["id_at"] = 0.0                    # re-read identity on the next tick
+        if sys.platform == "darwin":
+            script = os.path.join(CONFIG_DIR, f"signin-{a['id']}.command")
+            try:
+                with open(script, "w") as f:
+                    f.write("#!/bin/zsh\n"
+                            f"echo 'Tower — sign in to {self.name_of(a)}'\n"
+                            + ("" if a["primary"] else
+                               f"export CLAUDE_CONFIG_DIR={shlex.quote(a['dir'])}\n")
+                            + f"{shlex.quote(claude)} auth login\n"
+                            "echo; echo 'Done — you can close this window.'\n")
+                os.chmod(script, 0o700)
+                subprocess.run(["open", script], capture_output=True, timeout=15)
+                return {"ok": True}
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "error": str(e), "command": command}
+        return {"ok": False, "command": command,
+                "error": "run this in a terminal to sign in"}
+
+
+def _account_plan_wait(state, a, last_mono, last_wall, seen,
+                       active_s=PLAN2_ACTIVE_S):
+    resets = _plan_resets(a.get("plan"), last_wall)
+    while not state.stop.is_set():
+        if a["ev"].wait(PLAN_TICK_S):
+            a["ev"].clear()
+            if a["force"]:
+                return
+            if a["opened"]:
+                a["opened"] = False
+                if time.monotonic() - last_mono >= PLAN2_OPEN_FRESH_S:
+                    return
+        if a.get("hidden"):
+            continue
+        age = time.monotonic() - last_mono
+        if age >= PLAN2_IDLE_S:
+            return
+        if a["activity"] != seen and age >= active_s:
+            return
+        if resets and time.time() >= min(resets) + PLAN_RESET_GRACE_S:
+            return
+
+
+def account_plan_loop(state, reg, a):
+    """plan_loop for a secondary account: full probes only, on its own activity."""
+    logged, fails = None, 0
+    while not state.stop.is_set():
+        if a.get("hidden"):
+            a["ev"].wait(30.0)
+            a["ev"].clear()
+            continue
+        if not state.plan_enabled:
+            a["plan"] = {"ok": False, "disabled": True}
+            a["ev"].wait(5.0)
+            a["ev"].clear()
+            continue
+        if not state.usage_allowed():
+            keep = a["plan"] if a["plan"].get("ok") else {}
+            a["plan"] = {**keep, "ok": keep.get("ok", False), "gated": True,
+                         "refreshing": False,
+                         "gate_reason": "net" if not state.net_ok else "geo",
+                         "checked": time.time()}
+            a["ev"].wait(2.0)
+            a["ev"].clear()
+            continue
+        if a["signed_in"] is False:
+            alias = a.get("alias")
+            a["plan"] = {"ok": False, "signed_out": True, "checked": time.time(),
+                         "error": "not signed in — "
+                                  + (f"run {alias}, then /login" if alias
+                                     else "sign in from Tower")}
+            a["ev"].wait(ACCOUNT_ID_OUT_S)
+            a["ev"].clear()
+            continue
+        a["force"] = a["opened"] = False
+        keep = {k: v for k, v in a["plan"].items()
+                if k not in ("gated", "gate_reason")}
+        a["plan"] = {**keep, "refreshing": True} if keep.get("ok") else keep
+        state._publish.set()
+        res = fetch_plan(state.cfg, config_dir=a["dir"])
+        if res.get("ok"):
+            a["plan"] = res
+        elif res.get("no_plan"):
+            a["plan"] = {"ok": False, "no_plan": True, "refreshing": False,
+                         "error": res.get("error"), "checked": time.time()}
+        elif a["plan"].get("ok"):
+            a["plan"] = {**a["plan"], "refreshing": False, "error": res.get("error")}
+        else:
+            a["plan"] = {"ok": False, "refreshing": False,
+                         "error": res.get("error"), "checked": time.time()}
+        state._publish.set()
+        outcome = "ok" if res.get("ok") else res.get("error")
+        if outcome != logged:
+            log(f"plan fetch [{reg.name_of(a)}]: {outcome}")
+            logged = outcome
+        fails = 0 if res.get("ok") else fails + 1
+        _account_plan_wait(state, a, time.monotonic(), time.time(),
+                           a["activity"] if res.get("ok") or res.get("no_plan")
+                           else -1,
+                           PLAN2_IDLE_S if res.get("no_plan") else
+                           min(PLAN2_IDLE_S, PLAN2_ACTIVE_S * 2 ** max(0, fails - 1)))
 
 
 # --------------------------------------------------------------------------- #
 # Routing via settings.json (NEVER the shell) + reset + keep-awake
 # --------------------------------------------------------------------------- #
-def _read_settings():
+# Every Claude account (config dir) Tower knows about has its own settings.json;
+# each must carry the routing env and the hooks, or that account runs unguarded
+# and unseen. The Accounts registry keeps this tuple current (extra accounts
+# only; ~/.claude is always first). Deduped by realpath, and always written
+# THROUGH a symlink: a ~/.claude-work/settings.json that links to the main file
+# must stay a link, never fork into a copy.
+_EXTRA_SETTINGS = ()
+
+
+def _settings_paths():
+    out, seen = [], set()
+    for p in (CLAUDE_SETTINGS,) + tuple(_EXTRA_SETTINGS):
+        try:
+            rp = os.path.realpath(p)
+        except OSError:
+            continue
+        if rp in seen or _is_protected(rp):
+            continue
+        seen.add(rp)
+        out.append(p)
+    return out
+
+
+def _bak_of(path):
+    return os.path.realpath(path) + ".tower.bak" if path != CLAUDE_SETTINGS \
+        else SETTINGS_BAK
+
+
+def _write_settings(path, data):
+    rp = os.path.realpath(path)         # through a symlink, never over it
+    os.makedirs(os.path.dirname(rp), exist_ok=True)
+    _atomic_write(rp, json.dumps(data, indent=2) + "\n")
+
+
+def _backup_settings(path):
+    bak = _bak_of(path)
+    if os.path.exists(path) and not os.path.exists(bak):
+        try:
+            shutil.copyfile(path, bak)
+        except OSError:
+            pass
+
+
+def _read_settings(path=None):
+    path = path or CLAUDE_SETTINGS
     try:
-        with open(CLAUDE_SETTINGS) as f:
+        with open(path) as f:
             d = json.load(f)
         return d if isinstance(d, dict) else {}
     except Exception:
@@ -4464,36 +5348,44 @@ def guarded_at(cfg, ts):
 
 
 def route_on(proxy_port):
+    """Route every known account's settings.json through the guard. True when
+    the primary (~/.claude) is routed — the one the front-ends report on."""
     # SAFETY: never point Claude Code at a proxy that isn't actually accepting
     # connections. Writing a dead proxy into settings.json silently kills every
     # Claude API request (this is the bug that froze the earlier session).
     if not proxy_is_up(proxy_port):
         log(f"route_on refused: nothing listening on 127.0.0.1:{proxy_port}")
         return False
+    ok = None
+    for path in _settings_paths():
+        r = _route_on_one(path, proxy_port)
+        ok = r if ok is None else ok
+    return bool(ok)
+
+
+def _route_on_one(path, proxy_port):
     url = f"http://127.0.0.1:{proxy_port}"
-    data = _read_settings()
-    if os.path.exists(CLAUDE_SETTINGS) and not os.path.exists(SETTINGS_BAK):
-        try:
-            shutil.copyfile(CLAUDE_SETTINGS, SETTINGS_BAK)
-        except OSError:
-            pass
+    data = _read_settings(path)
     env = data.get("env")
     if not isinstance(env, dict):
         env = {}
-    env["HTTPS_PROXY"] = url
-    env["HTTP_PROXY"] = url
+    want = dict(env)
+    want["HTTPS_PROXY"] = url
+    want["HTTP_PROXY"] = url
     # Make the agent ride out blocks/outages via its native retry spinner rather
     # than failing the turn. Don't clobber a value the user set themselves.
     for k, v in RETRY_ENV.items():
-        if k not in env or _retry_env_ours(k, env[k]):
-            env[k] = v
-    data["env"] = env
+        if k not in want or _retry_env_ours(k, want[k]):
+            want[k] = v
+    if want == env and os.path.exists(path):
+        return True                     # already routed: no write
+    _backup_settings(path)
+    data["env"] = want
     try:
-        os.makedirs(os.path.dirname(CLAUDE_SETTINGS), exist_ok=True)
-        _atomic_write(CLAUDE_SETTINGS, json.dumps(data, indent=2) + "\n")
+        _write_settings(path, data)
         return True
     except OSError as e:
-        log(f"route_on failed: {e}")
+        log(f"route_on failed for {path}: {e}")
         return False
 
 
@@ -4525,11 +5417,20 @@ def _strip_our_hooks(hooks):
 
 
 def hooks_on(proxy_port):
-    """Point Claude Code's lifecycle hooks at this daemon (observation only).
-    Idempotent: rewrites only when an entry is missing or carries an old port.
+    """Point Claude Code's lifecycle hooks at this daemon (observation only), in
+    every known account's settings.json. True when the primary has them."""
+    ok = None
+    for path in _settings_paths():
+        r = _hooks_on_one(path, proxy_port)
+        ok = r if ok is None else ok
+    return bool(ok)
+
+
+def _hooks_on_one(path, proxy_port):
+    """Idempotent: rewrites only when an entry is missing or carries an old port.
     Claude's settings watcher picks the change up in running sessions too."""
     url = f"http://127.0.0.1:{proxy_port}{HOOK_PATH}"
-    data = _read_settings()
+    data = _read_settings(path)
     cur = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
     want = {"type": "http", "url": url, "timeout": HOOK_TIMEOUT_S}
     if all(any(isinstance(g, dict) and g.get("hooks") == [want]
@@ -4541,25 +5442,31 @@ def hooks_on(proxy_port):
         groups = hooks.get(ev) if isinstance(hooks.get(ev), list) else []
         hooks[ev] = groups + [{"hooks": [dict(want)]}]
     data["hooks"] = hooks
-    if os.path.exists(CLAUDE_SETTINGS) and not os.path.exists(SETTINGS_BAK):
-        try:
-            shutil.copyfile(CLAUDE_SETTINGS, SETTINGS_BAK)
-        except OSError:
-            pass
+    _backup_settings(path)
     try:
-        os.makedirs(os.path.dirname(CLAUDE_SETTINGS), exist_ok=True)
-        _atomic_write(CLAUDE_SETTINGS, json.dumps(data, indent=2) + "\n")
+        _write_settings(path, data)
         return True
     except OSError as e:
-        log(f"hooks_on failed: {e}")
+        log(f"hooks_on failed for {path}: {e}")
         return False
 
 
 def hooks_off():
-    """Remove Tower's hook entries (and only those). -> number removed."""
-    if not os.path.isfile(CLAUDE_SETTINGS):
+    """Remove Tower's hook entries (and only those) from every account.
+    -> number removed."""
+    n = 0
+    for path in _settings_paths():
+        try:
+            n += _hooks_off_one(path)
+        except OSError as e:
+            log(f"hooks_off failed for {path}: {e}")
+    return n
+
+
+def _hooks_off_one(path):
+    if not os.path.isfile(path):
         return 0
-    data = _read_settings()
+    data = _read_settings(path)
     cur = data.get("hooks")
     if not isinstance(cur, dict):
         return 0
@@ -4570,14 +5477,25 @@ def hooks_off():
         data["hooks"] = hooks
     else:
         data.pop("hooks", None)
-    _atomic_write(CLAUDE_SETTINGS, json.dumps(data, indent=2) + "\n")
+    _write_settings(path, data)
     return n
 
 
 def route_off():
-    if not os.path.isfile(CLAUDE_SETTINGS):
+    """Un-route every known account. -> keys removed (across all of them)."""
+    removed = []
+    for path in _settings_paths():
+        try:
+            removed += _route_off_one(path)
+        except OSError as e:
+            log(f"route_off failed for {path}: {e}")
+    return removed
+
+
+def _route_off_one(path):
+    if not os.path.isfile(path):
         return []
-    data = _read_settings()
+    data = _read_settings(path)
     env = data.get("env")
     removed = []
     if isinstance(env, dict):
@@ -4595,12 +5513,8 @@ def route_off():
         if not env:
             data.pop("env", None)
     if removed:
-        if not os.path.exists(SETTINGS_BAK):
-            try:
-                shutil.copyfile(CLAUDE_SETTINGS, SETTINGS_BAK)
-            except OSError:
-                pass
-        _atomic_write(CLAUDE_SETTINGS, json.dumps(data, indent=2) + "\n")
+        _backup_settings(path)
+        _write_settings(path, data)
     return removed
 
 
@@ -4845,6 +5759,7 @@ def build_state(state, usage, net, agents):
     # installed state actually flips, so this is a no-op write in steady state).
     installed = routing_installed()
     note_route_change(state, installed)
+    agent_snap = agents.snapshot()
     return {
         "ts": time.time(),
         "location": state.location_dict(),
@@ -4855,6 +5770,8 @@ def build_state(state, usage, net, agents):
                   # Fail-closed gate state: is a Claude request permitted right
                   # now, and if not, is it geo or net that's holding it back?
                   "claude_allowed": state.claude_allowed(),
+                  # /usage may run (guard passing, or the guard switched off).
+                  "usage_allowed": state.usage_allowed(),
                   "net_ok": bool(state.net_ok),
                   # Pending/retry UI: a Claude request is waiting on the guard
                   # (held in-proxy or retrying) — front-ends shimmer while true.
@@ -4875,7 +5792,11 @@ def build_state(state, usage, net, agents):
         "usage": usage.get(),
         "plan": state.plan,
         "net": net.snapshot(),
-        "agents": agents.snapshot(),
+        "agents": agent_snap,
+        "accounts": (agents.accounts.snapshot(
+            state.plan, agent_snap.get("sessions") or [],
+            {r.get("session_id") for r in agent_snap.get("needs_you") or []})
+            if agents.accounts else {"multi": False, "list": []}),
         "apps": apps_snapshot(state, agents),
         "procs": {
             "daemon_pid": os.getpid(),
@@ -4930,6 +5851,9 @@ def dispatch(state, usage, net, agents, req):
         state.cfg["routed"] = False
         save_config(state.cfg)
         note_route_change(state, False)
+        state._refreshplan.set()        # off means off: usage resumes right away
+        if agents.accounts:
+            agents.accounts.refresh_all()
         return {"installed": False}
     if cmd == "reset":
         return reset_to_default()
@@ -4948,11 +5872,26 @@ def dispatch(state, usage, net, agents, req):
     if cmd == "refreshplan":
         state._plan_force = True
         state._refreshplan.set()
+        if agents.accounts:
+            agents.accounts.refresh_all(force=True)
         return {"ok": True}
     if cmd == "planstale":      # a surface opened: refresh only a stale reading
         state._plan_open = True
         state._refreshplan.set()
+        if agents.accounts:
+            agents.accounts.refresh_all(opened=True)
         return {"ok": True}
+    if cmd in ("account_rename", "account_hide", "account_add", "account_login"):
+        reg = agents.accounts
+        if reg is None:
+            return {"ok": False, "error": "accounts not ready"}
+        if cmd == "account_rename":
+            return reg.rename(req.get("id"), req.get("name"))
+        if cmd == "account_hide":
+            return reg.hide(req.get("id"), bool(req.get("hidden", True)))
+        if cmd == "account_add":
+            return reg.add(req.get("name"))
+        return reg.login(req.get("id"))
     if cmd == "speedtest":
         return net.start_speedtest()
     if cmd == "focus":
@@ -5370,6 +6309,15 @@ def main():
     # comes up — i.e. as soon as you open the app. The proxy socket is already
     # listening, so route_on's safety check passes and Claude is only ever
     # routed while the guard is genuinely up.
+    # Every Claude account (config dir) we can see is guarded and observed from
+    # boot: discover them before routing, so route_on / hooks_on cover all.
+    accounts = Accounts(state)
+    try:
+        accounts.scan()
+    except Exception as e:  # noqa: BLE001
+        log(f"accounts scan failed: {e}")
+    agents.accounts = accounts
+    threading.Thread(target=accounts.loop, daemon=True).start()
     if state.cfg.get("routed", True):
         if route_on(state.proxy_port):
             log("routing on at startup (default-on)")

@@ -145,7 +145,7 @@ struct DashboardView: View {
         .environment(\.surfaceVisible, model.dashboardVisible)
         .tint(TowerDesign.ink)
         .toggleStyle(.tower)
-        .dangerAlerts(model)
+        .dangerAlerts(model, surface: .dashboard)
     }
 
     private func setRail(_ on: Bool) {
@@ -219,6 +219,14 @@ struct ClaudeAppsMenu: View {
                           ? "Relaunch Claude Desktop Guarded" : "Claude Desktop",
                           systemImage: "macwindow")
                     Text(ClaudeLaunch.desktopLine(d))
+                }
+            }
+            if let c = apps?.codex, c.installed == true {
+                Button { ClaudeLaunch.codex(model) } label: {
+                    Label(c.running == true && c.guarded != true
+                          ? "Relaunch Codex Guarded" : "Codex",
+                          systemImage: "chevron.left.forwardslash.chevron.right")
+                    Text(ClaudeLaunch.codexLine(c))
                 }
             }
             if let w = apps?.web, w.available == true {
@@ -815,23 +823,23 @@ extension TowerModel {
     }
 
     /// Route on is one tap; off is the double-confirmed danger path.
-    func setRouting(_ on: Bool) {
+    func setRouting(_ on: Bool, from surface: DangerSurface = .dashboard) {
         if on { send(["cmd": "route", "on": true]); return }
         requestDanger(
             "Turn off the guard?",
             "This removes routing from settings.json and Claude Code "
             + "connects DIRECTLY to the API — with no country guard at all.",
-            confirm: "Turn off guard") { [weak self] in
+            from: surface, confirm: "Turn off guard") { [weak self] in
             self?.send(["cmd": "route", "on": false]) }
     }
 
-    func setEnforce(_ on: Bool) {
+    func setEnforce(_ on: Bool, from surface: DangerSurface = .dashboard) {
         if on { send(["cmd": "enforce", "on": true]); return }
         requestDanger(
             "Stop enforcing the guard?",
             "Claude will still route through the guard, but requests are NO "
             + "LONGER blocked when you're outside \(targetCC).",
-            confirm: "Stop enforcing") { [weak self] in
+            from: surface, confirm: "Stop enforcing") { [weak self] in
             self?.send(["cmd": "enforce", "on": false]) }
     }
 
@@ -881,12 +889,15 @@ struct OverviewPage: View {
         if layout.width >= 700 && layout.height >= 500 {
             VStack(spacing: DashStyle.gap) {
                 GuardHero(model: model)
+                // Several accounts: each one's limits and agents, side by side —
+                // the source of truth for plan usage on this page.
+                if model.multiAccount { DashAccountsStrip(model: model) }
                 HStack(alignment: .top, spacing: DashStyle.gap) {
                     LiveFloorPanel(model: model, selected: selected, fill: true)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     if layout.width >= 1180 {
                         VStack(spacing: DashStyle.gap) {
-                            plan
+                            if !model.multiAccount { plan }
                             EstimatePanel(model: model)
                             if layout.height >= 780 {
                                 WeekPanel(model: model, height: 110, fill: true)
@@ -902,7 +913,7 @@ struct OverviewPage: View {
                         .frame(width: 340)
                     } else {
                         VStack(spacing: DashStyle.gap) {
-                            plan
+                            if !model.multiAccount { plan }
                             net
                             if layout.height >= 660 {
                                 RequestsPanel(model: model, fill: true)
@@ -921,8 +932,9 @@ struct OverviewPage: View {
         } else {
             DashPage {
                 GuardHero(model: model)
+                if model.multiAccount { DashAccountsStrip(model: model) }
                 LiveFloorPanel(model: model, selected: selected)
-                plan
+                if !model.multiAccount { plan }
                 NetGlancePanel(model: model) { selected.show(.network) }
             }
         }
@@ -1176,10 +1188,13 @@ struct LiveFloorPanel: View {
     }
 
     @ViewBuilder private var rows: some View {
-        let needs = model.needsYou
-        let working = model.workingAgents
-        let resting = model.agentSessions.count - needs.count - working.count
+        let needs = model.filtered(model.needsYou)
+        let working = model.filtered(model.workingAgents)
+        let resting = model.filtered(model.agentSessions).count - needs.count - working.count
             VStack(alignment: .leading, spacing: 2) {
+                if model.activeAccountFilter != nil {
+                    AccountFilterPill(model: model).padding(.horizontal, 10).padding(.bottom, 4)
+                }
                 if model.unguardedCount > 0 {
                     GuardGapBanner(model: model, count: model.unguardedCount, unguarded: true)
                 }
@@ -1209,7 +1224,8 @@ struct LiveFloorPanel: View {
             }
             .padding(.horizontal, 6)
             .animation(.tower(TowerDesign.Motion.reorder, reduced: reduceMotion),
-                       value: needs.map(\.id) + working.map(\.id))
+                       value: needs.map(\.id) + working.map(\.id)
+                            + [model.activeAccountFilter?.id ?? ""])
     }
 
     private func row(_ s: GAgentSession) -> some View {
@@ -1251,6 +1267,7 @@ struct SessionRow: View {
                             .foregroundStyle(st == .idle || st == .gone
                                              ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                             .lineLimit(1)
+                        AccountTag(model: model, session: session)
                         ModelMeta(session: session)
                         if session.kind == "background" { Chip(text: "bg") }
                         UnguardedChip(model: model, session: session)
@@ -1708,9 +1725,13 @@ struct AgentsPage: View {
     @Environment(\.dashLayout) private var layout
 
     var body: some View {
-        let sessions = model.sessionsOrdered
+        let sessions = model.filtered(model.sessionsOrdered)
         if model.state?.agents == nil || sessions.isEmpty {
-            DashPage { banners; EmptyFloor() }
+            DashPage {
+                banners
+                if model.activeAccountFilter != nil { AccountFilterPill(model: model) }
+                EmptyFloor()
+            }
         } else {
             let current = sessions.first { $0.id == selected.session } ?? sessions[0]
             let list = SessionList(model: model, sessions: sessions, picked: current.id) {
@@ -1773,13 +1794,16 @@ struct SessionList: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let needs = model.needsYou
-        let working = model.workingAgents
+        let needs = model.filtered(model.needsYou)
+        let working = model.filtered(model.workingAgents)
         let seen = Set((needs + working).map(\.id))
         let rest = sessions.filter { !seen.contains($0.id) }
         ScrollView {
             // A plain VStack: lazy stacks skip insert/remove transitions.
             VStack(alignment: .leading, spacing: 1) {
+                if model.activeAccountFilter != nil {
+                    AccountFilterPill(model: model).padding(.horizontal, 6).padding(.bottom, 2)
+                }
                 group("Needs you", needs, tint: needs.isEmpty ? nil : Color(nsColor: .systemOrange))
                 group("Working", working)
                 group("Resting", rest)
@@ -2308,6 +2332,7 @@ struct UsagePage: View {
     // local estimate), then the week beside where it went. Paired panels
     // share one height, so nothing hangs short of its neighbour.
     var body: some View {
+        if model.multiAccount { DashAccountsStrip(model: model) }
         if layout.isWide {
             pair { PlanLimitsPanel(model: model) } _: { EstimatePanel(model: model) }
             pair { WeekPanel(model: model, height: 150) } _: { ContributionsPanel(model: model) }
@@ -2335,7 +2360,9 @@ struct PlanLimitsPanel: View {
     @ObservedObject var model: TowerModel
     var body: some View {
         let plan = model.state?.plan
-        Panel("Plan limits", symbol: "gauge.with.dots.needle.33percent") {
+        // With several accounts this panel is the primary's detail, and says so.
+        Panel(model.multiAccount ? "Plan limits · \(model.primaryAccount?.displayName ?? "Primary")"
+                                 : "Plan limits", symbol: "gauge.with.dots.needle.33percent") {
             if model.usageGate != nil {
                 UsageGateNote(model: model)
             } else if plan?.disabled == true {
@@ -2502,7 +2529,8 @@ struct ContributionsPanel: View {
     var body: some View {
         let windows = model.state?.plan?.windows ?? [:]
         let w = windows[window] ?? windows.values.first
-        Panel("Where your limits go", symbol: "chart.pie") {
+        Panel(model.multiAccount ? "Where \(model.primaryAccount?.displayName ?? "your")’s limits go"
+                                 : "Where your limits go", symbol: "chart.pie") {
             if model.usageGate != nil || windows.isEmpty {
                 Text(model.usageGate != nil ? "Paused with your plan limits." : "Nothing reported yet.")
                     .font(.system(size: 12)).foregroundStyle(.tertiary)
@@ -2585,6 +2613,11 @@ struct SettingsPage: View {
     var body: some View {
         let g = model.state?.guardInfo
         Form {
+            // Accounts first when the daemon knows them — it's where you name them.
+            if model.state?.accounts != nil {
+                AccountsSettingsSection(model: model)
+            }
+
             Section("Guard") {
                 LabeledContent("Country") { CountryPicker(model: model).fixedSize() }
                 Toggle(isOn: Binding(get: { g?.enforce ?? true }, set: { model.setEnforce($0) })) {
@@ -2600,11 +2633,15 @@ struct SettingsPage: View {
             }
 
             Section {
-                Picker("Shows", selection: $mode) {
-                    Text("Icon only").tag("off")
-                    Text("Session %").tag("session")
-                    Text("Week %").tag("week")
-                    Text("Closest limit").tag("auto")
+                if model.multiAccount {
+                    LabeledContent("Shows", value: "Per account — see Account limits")
+                } else {
+                    Picker("Shows", selection: $mode) {
+                        Text("Icon only").tag("off")
+                        Text("Session %").tag("session")
+                        Text("Week %").tag("week")
+                        Text("Closest limit").tag("auto")
+                    }
                 }
                 Toggle(isOn: $needsBadge) {
                     Text("Needs-you badge")

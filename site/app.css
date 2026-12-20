@@ -1159,3 +1159,100 @@ html[lang=fa] .ng-cap,html[lang=fa] .ng-key{line-height:1.9}
 #cool .small,#steady .small{margin-top:16px!important}
 html[lang=fa] #cool h2,html[lang=fa] #steady h2{line-height:1.22}
 html[lang=fa] #cool .lede,html[lang=fa] #steady .lede{line-height:1.8}
+
+/* ══ accounts: every Claude account's limits, side by side ══
+   The strip is a replica (English, dir=ltr, as the app is). It fills once,
+   when the card's reveal lands (.ac.in): the cards settle, the rings and week
+   bars draw to their value, the agent rows follow. CSS transitions only, no
+   loop; Reduce Motion (and ?motion=calm, .calm) shows it filled and still. */
+.ac{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:48px;align-items:center;margin-top:64px;padding:44px}
+.ac-l{min-width:0}
+.ac-l .small{text-align:center;margin-top:16px}
+.ac-pv{position:relative;border-radius:18px;padding:6px;background:rgb(36 36 40/.74);box-shadow:inset 0 0 0 .5px rgb(255 255 255/.12),0 34px 80px -28px rgb(0 0 0/.85);text-align:left;font-family:var(--sans);color:rgb(255 255 255/.9);
+  --s2:rgb(255 255 255/.6);--s3:rgb(255 255 255/.4);--s4:rgb(255 255 255/.22)}
+.ac-top{display:flex;align-items:center;gap:10px;padding:8px 8px 12px 10px}
+.ac-top .rd{width:24px;height:24px;flex:none;color:rgb(255 255 255/.92)}
+.ac-top .col{display:flex;flex-direction:column;gap:2px;min-width:0}
+.ac-top b{font-size:13px;font-weight:600}
+.ac-top .col>span{font-size:11px;color:var(--s2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ac-add{margin-left:auto;display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px 0 8px;border-radius:999px;background:rgb(255 255 255/.06);box-shadow:inset 0 0 0 .5px rgb(255 255 255/.1);font-size:11.5px;font-weight:500;color:var(--s2);white-space:nowrap;flex:none}
+.ac-add .sf{font-size:10px}
+.ac-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.ac-card{position:relative;isolation:isolate;overflow:hidden;min-width:0;padding:14px 14px 10px;border-radius:12px;background:rgb(255 255 255/.045);box-shadow:inset 0 0 0 .5px rgb(255 255 255/.08);
+  opacity:0;transform:translateY(10px);transition:opacity .8s var(--ease) .25s,transform 1s var(--ease) .25s}
+.ac-card+.ac-card{transition-delay:.36s}
+.ac-card::before{content:"";position:absolute;inset:0;z-index:-1;background:radial-gradient(110% 70% at 0% 0%,var(--acg),transparent 62%)}
+.ac-card[data-slot="0"]{--ac:#5e9bff;--ac2:#3a6fd8;--acg:rgb(94 155 255/.10)}
+.ac-card[data-slot="1"]{--ac:#b48cff;--ac2:#7d55d9;--acg:rgb(180 140 255/.10)}
+.ac.in .ac-card{opacity:1;transform:none}
+.ac-id{display:flex;align-items:center;gap:10px}
+.ac-av{width:30px;height:30px;flex:none;border-radius:9px;display:grid;place-items:center;background:linear-gradient(160deg,var(--ac),var(--ac2));box-shadow:inset 0 0 0 .5px rgb(255 255 255/.22),inset 0 1px 0 rgb(255 255 255/.2);font:600 13.5px/1 var(--rounded);color:#fff}
+.ac-who{flex:1;display:flex;flex-direction:column;gap:3px;min-width:0}
+.ac-l1{display:flex;align-items:center;gap:6px;min-width:0}
+.ac-nm{font-size:13.5px;font-weight:600;letter-spacing:-.005em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;border-radius:4px;cursor:default;outline:0}
+.ac-nm[contenteditable=true]{cursor:text;text-overflow:clip;padding-inline:3px;margin-inline:-3px;background:rgb(255 255 255/.1);box-shadow:0 0 0 2px var(--ac)}
+.ac-plan{flex:none;padding:3px 6px;border-radius:999px;background:rgb(255 255 255/.08);font-size:9.5px;font-weight:600;color:var(--s2);white-space:nowrap}
+.ac-em{font-size:11px;color:var(--s3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ac-al{flex:none;min-width:24px;height:22px;padding:0 7px;border-radius:7px;display:grid;place-items:center;background:rgb(255 255 255/.06);box-shadow:inset 0 0 0 .5px rgb(255 255 255/.12);font:700 11px/1 var(--mono);color:rgb(255 255 255/.78)}
+.ac-lim{display:flex;align-items:center;gap:14px;margin-top:16px}
+.ac-ring{position:relative;width:58px;height:58px;flex:none}
+.ac-ring svg{position:absolute;inset:0;width:100%;height:100%}
+.ac-ring circle{fill:none;stroke-width:5}
+.ac-ring .tr{stroke:rgb(255 255 255/.12)}
+.ac-ring .arc{stroke:rgb(255 255 255/.92);stroke-linecap:round;stroke-dasharray:144.51;stroke-dashoffset:144.51;transition:stroke-dashoffset 1.5s var(--ease) .5s}
+.ac-card+.ac-card .ac-ring .arc{transition-delay:.62s}
+.ac.in .ac-ring .arc{stroke-dashoffset:var(--off)}
+.ac-ring .n{position:absolute;inset:0;text-align:center;font:600 16px/58px var(--rounded);font-variant-numeric:tabular-nums}
+.ac-ring .n small{font-size:9px;color:var(--s3);margin-left:1px}
+.ac-col{flex:1;display:flex;flex-direction:column;gap:5px;min-width:0}
+.ac-k{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:11.5px;font-weight:500}
+.ac-k em,.ac-rs{font-style:normal;font-size:10px;font-weight:500;color:var(--s3);white-space:nowrap;font-variant-numeric:tabular-nums}
+.ac-k b{font:600 12px/1 var(--rounded);font-variant-numeric:tabular-nums}
+.ac-k+.ac-k{margin-top:4px;padding-top:7px;border-top:.5px solid rgb(255 255 255/.07)}
+.ac-bar{height:6px;border-radius:3px;background:rgb(255 255 255/.12);overflow:hidden}
+.ac-bar i{display:block;height:100%;border-radius:3px;background:rgb(255 255 255/.9);clip-path:inset(0 100% 0 0 round 3px);transition:clip-path 1.4s var(--ease) .6s}
+.ac-card+.ac-card .ac-bar i{transition-delay:.72s}
+.ac.in .ac-bar i{clip-path:inset(0 calc(100% - var(--p) * 1%) 0 0 round 3px)}
+.ac-ags{margin-top:14px;padding-top:10px;border-top:.5px solid rgb(255 255 255/.07)}
+.ac-agh{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:4px;font-size:10.5px;font-weight:600;color:var(--s3)}
+.ac-agh span{font-weight:500;color:var(--s2);white-space:nowrap}
+.ac-agh .nyc{color:var(--indigo)}
+.ac-ag{display:flex;align-items:center;gap:8px;height:26px;font-size:12px;opacity:0;transform:translateX(-4px);transition:opacity .6s var(--ease),transform .7s var(--ease);transition-delay:calc(.8s + var(--i,0) * .07s)}
+.ac.in .ac-ag{opacity:1;transform:none}
+.ac-ag .gl{width:16px;height:16px;flex:none;color:rgb(255 255 255/.9)}
+.ac-ag .ny-i{width:16px;flex:none;display:grid;place-items:center;font-size:15px;color:var(--indigo)}
+.ac-ag .nm{flex:1;min-width:0;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ac-ag .tm{flex:none;font-size:11px;color:var(--s3);font-variant-numeric:tabular-nums}
+.ac-ag.ny .tm{color:var(--indigo)}
+.ac.calm .ac-card,.ac.calm .ac-ag,.ac.calm .ac-ring .arc,.ac.calm .ac-bar i{transition:none}
+.ac .appl{margin-top:0}
+/* how it works: three steps and the one line most people already have */
+.ac-how{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:14px}
+.ac-st{padding:26px 26px 28px}
+.ac-st .ac-n{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;font:600 12px/1 var(--mono);color:var(--t2);box-shadow:inset 0 0 0 .5px rgb(255 255 255/.24)}
+.ac-st b{display:block;margin-top:18px;font:600 17px/1.3 var(--display);letter-spacing:-.01em}
+.ac-st p{margin-top:8px;font-size:14px;line-height:1.55;color:var(--t2)}
+.ac-st code{color:var(--t1)}
+.ac-code{margin-top:28px;text-align:center}
+.ac-code .cmd .p{font-size:12px}
+.ac-code .small{margin-top:14px}
+html[lang=fa] .ac-st b{letter-spacing:0}
+html[lang=fa] .ac-st .ac-n{font-family:var(--sans);font-size:13px}
+@media (max-width:1100px){.ac{grid-template-columns:1fr;gap:36px;padding:34px}.ac-l{width:100%;max-width:660px;margin-inline:auto}}
+@media (hover:none){.ac-l .small{display:none}}
+@media (max-width:700px){
+  .ac{padding:22px 14px}
+  .ac .appl{padding-inline:8px}
+  .ac-row{grid-template-columns:1fr}
+  .ac-how{grid-template-columns:1fr}
+  .ac-code .cmd{height:auto;min-height:48px;padding-block:6px;border-radius:18px;text-align:left}
+  .ac-code .cmd code{white-space:normal;line-height:1.5;padding-block:6px}
+  .ac-code .cmd .p{display:none}
+  .ac-code .cmd .cp{border-radius:12px}
+}
+@media (prefers-reduced-motion:reduce){
+  .ac-card,.ac-ag,.ac-ring .arc,.ac-bar i{transition:none}
+  .ac-card,.ac-ag{opacity:1;transform:none}
+  .ac-ring .arc{stroke-dashoffset:var(--off)}
+  .ac-bar i{clip-path:inset(0 calc(100% - var(--p) * 1%) 0 0 round 3px)}
+}

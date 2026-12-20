@@ -1,6 +1,7 @@
 // Tower — app delegate: status item, popover, daemon supervision, quit flow.
 
 import AppKit
+import Combine
 import CoreText
 import IOKit
 import SwiftUI
@@ -36,6 +37,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var daemonDeadSince: Date?
     var lastRespawn: Date?
     lazy var dashboard = DashboardWindowController(model: model)
+    private var dangerPin: AnyCancellable?
     lazy var notifier = Notifier(model: model)
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -63,6 +65,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let host = NSHostingController(rootView: PopoverView(model: model))
         host.sizingOptions = [.preferredContentSize]
         popover.contentViewController = host
+
+        // A switch-off asked from the popover is confirmed in two alerts hosted
+        // by the popover. A transient popover closes when focus moves to an
+        // alert, taking the next stage with it, so it is pinned open from the
+        // first alert until the last one is answered.
+        dangerPin = Publishers.CombineLatest3(model.$danger1, model.$danger2, model.$dangerStaging)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] d1, d2, staging in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let pinned = d1?.surface == .popover || d2?.surface == .popover
+                        || staging != nil
+                    let want: NSPopover.Behavior = pinned ? .applicationDefined : .transient
+                    if self.popover.behavior != want { self.popover.behavior = want }
+                }
+            }
 
         launchDaemonIfNeeded()
         model.start()
@@ -221,17 +239,30 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let urgent = UserDefaults.standard.bool(forKey: PopPref.needsBadge) ? model.urgentCount : 0
         let failed = model.anyFailed
         let mode = UserDefaults.standard.string(forKey: "menubarMode") ?? "session"
-        let pct = model.planPct(mode: mode)
+        // Several accounts: one monogram + number per account (Settings →
+        // Accounts → Menu bar shows) instead of the single plan %.
+        let multi = model.multiAccount
+        let acctMode = UserDefaults.standard.string(forKey: PopPref.menubarAccounts) ?? "week"
+        let accts: [MenubarBadge.Account] = multi ? model.accounts.compactMap { a in
+            model.accountPct(a, mode: acctMode).map {
+                MenubarBadge.Account(letter: a.monogram, tone: AccountPalette.nsColor(a.slot),
+                                     pct: $0, name: a.displayName)
+            }
+        } : []
+        let pct = multi ? nil : model.planPct(mode: mode)
         let badge = [urgent > 0 ? "\(urgent)\(failed ? "!" : "")" : "",
-                     pct.map { "\($0)|\(levelNSColor($0).description)" } ?? ""]
+                     pct.map { "\($0)|\(levelNSColor($0).description)" } ?? "",
+                     accts.map { "\($0.letter)\($0.slotKey)\($0.pct)|\(levelNSColor($0.pct).description)" }
+                        .joined(separator: ",")]
         guard badge != shownBadge else { return }
         shownBadge = badge
-        if urgent == 0 && pct == nil {
+        if urgent == 0 && pct == nil && accts.isEmpty {
             button.attributedTitle = NSAttributedString(string: "")
             button.title = ""
             button.imagePosition = .imageOnly
         } else {
-            button.attributedTitle = MenubarBadge.title(urgent: urgent, failed: failed, pct: pct)
+            button.attributedTitle = MenubarBadge.title(urgent: urgent, failed: failed, pct: pct,
+                                                        accounts: accts)
             button.imagePosition = .imageLeading
         }
     }

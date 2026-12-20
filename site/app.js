@@ -126,6 +126,8 @@ const SF = {
   plug: L('<path d="M8 3v5M16 3v5M6 8h12v3.5a6 6 0 0 1-12 0zM12 17.5V21"/>', 1.6),
   apple: L('<rect x="5" y="3" width="14" height="18" rx="3.4"/><path d="M10 6h4"/>', 1.5),
   slider: L('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>', 1.6),
+  people: L('<circle cx="9" cy="8.2" r="3.3"/><path d="M3 19.5c.6-3.3 3-5.2 6-5.2s5.4 1.9 6 5.2M15.4 5.1a3.3 3.3 0 0 1 0 6.2M17.4 14.5c1.9.6 3.2 2.3 3.6 5"/>', 1.6),
+  plus: L('<path d="M12 5.5v13M5.5 12h13"/>', 2),
   stack: L('<path d="M12 3.5 21 8l-9 4.5L3 8z"/><path d="m3 12 9 4.5 9-4.5M3 16l9 4.5 9-4.5"/>', 1.5),
   claude: F('<path d="M12 2.6l1.55 6.05 5.2-3.55-3.55 5.2 6.05 1.55-6.05 1.55 3.55 5.2-5.2-3.55L12 21.4l-1.55-6.05-5.2 3.55 3.55-5.2L2.75 12.15l6.05-1.55-3.55-5.2 5.2 3.55z"/>'),
   q: L('<circle cx="12" cy="12" r="9"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.4v.4"/>', 1.6) + F('<circle cx="12" cy="16.6" r="1.05"/>'),
@@ -739,6 +741,34 @@ TW.tuiDOM = tuiDOM;
       }
       if (pk.length > 40) { const o = pk.shift(); o.n.remove(); }
       return true;
+    });
+  }
+}
+
+/* ── accounts: the strip fills once as it rises (CSS, keyed on .in from the
+   reveal); a double-click renames an account, as it does in the app ── */
+{
+  const ac = $('#accts');
+  if (ac) {
+    if (REDUCE) ac.classList.add('calm');
+    $$('.ac-nm', ac).forEach(n => {
+      const av = $('.ac-av', n.closest('.ac-card'));
+      let was = '';
+      const done = keep => {
+        if (n.contentEditable !== 'true') return;
+        n.contentEditable = 'false';
+        const v = n.textContent.replace(/\s+/g, ' ').trim().slice(0, 24);
+        n.textContent = keep ? (v || n.dataset.name) : was;   /* empty brings the derived name back */
+        if (av) av.textContent = ([...n.textContent][0] || '').toUpperCase();
+        getSelection().removeAllRanges();
+      };
+      n.addEventListener('dblclick', () => {
+        if (n.contentEditable === 'true') return;
+        was = n.textContent; n.contentEditable = 'true'; n.focus();
+        const r = document.createRange(); r.selectNodeContents(n); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      });
+      n.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); done(true); } else if (e.key === 'Escape') { e.preventDefault(); done(false); } });
+      n.addEventListener('blur', () => done(true));
     });
   }
 }

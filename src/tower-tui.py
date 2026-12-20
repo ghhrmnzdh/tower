@@ -170,6 +170,53 @@ def send(cmd):
             pass
 
 
+def request(cmd, reply_id, timeout=3.0):
+    """Send a command and wait — bounded, and only from a modal the user
+    opened, never from the tick — for the daemon's answer. The daemon writes
+    it to cmd/<the command's "id">.done; `reply_id` is that id. -> the reply
+    dict, or None when none came in time."""
+    done = os.path.join(CMD_DIR, f"{reply_id}.done")
+    try:
+        os.remove(done)                   # an old answer is not this answer
+    except OSError:
+        pass
+    send(cmd)
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            with open(done) as f:
+                res = json.load(f)
+        except (OSError, ValueError):
+            time.sleep(0.08)
+            continue
+        try:
+            os.remove(done)
+        except OSError:
+            pass
+        return res if isinstance(res, dict) else {}
+    return None
+
+
+def copy_text(text):
+    """Best-effort clipboard copy with whatever the OS ships. -> bool."""
+    if sys.platform == "darwin":
+        tools = (["pbcopy"],)
+    elif os.name == "nt":
+        tools = (["clip"],)
+    else:
+        tools = (["wl-copy"], ["xclip", "-selection", "clipboard"],
+                 ["xsel", "--clipboard", "--input"])
+    for argv in tools:
+        try:
+            subprocess.run(argv, input=text.encode(), timeout=2,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           check=True)
+            return True
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return False
+
+
 def ensure_daemon():
     if read_state():
         return
@@ -459,6 +506,10 @@ C_LINE = 7      # structure — borders, meter tracks, tree branches
 # The model tiers — "the mark is the model": only the glyph wears these, the
 # name beside it stays white. Rosso, steel, crayon, gold (the app's tones).
 C_OPUS, C_SONNET, C_HAIKU, C_FABLE = 8, 9, 10, 11
+# Account slots — an account's identity, worn only by its dot and its tag
+# (never by a meter or a verdict, which keep their own meaning). Six stable
+# hues chosen clear of amber / red / green; `slot` 0…5 comes from the daemon.
+C_SLOTS = (12, 13, 14, 15, 16, 17)
 COLOR = True
 _PAIR_ATTR = {}  # extra attributes folded into a pair (dim on 8-color, etc.)
 B = curses.A_BOLD
@@ -503,6 +554,11 @@ def init_colors():
     if n < 256:                           # tiers: the nearest basic hue
         pal.update({C_OPUS: curses.COLOR_RED, C_SONNET: curses.COLOR_BLUE,
                     C_HAIKU: curses.COLOR_YELLOW, C_FABLE: curses.COLOR_YELLOW})
+    # Account slots: sky, violet, teal, rose, sand, periwinkle.
+    slots = ((75, 141, 73, 175, 180, 111) if n >= 256 else
+             (curses.COLOR_BLUE, curses.COLOR_MAGENTA, curses.COLOR_CYAN,
+              curses.COLOR_MAGENTA, curses.COLOR_WHITE, curses.COLOR_BLUE))
+    pal.update(dict(zip(C_SLOTS, slots)))
     for pid, col in pal.items():
         try:
             curses.init_pair(pid, col, bg)
@@ -636,16 +692,28 @@ def explain(V):
     }.get(lab, "")
 
 
-def usage_gate(s):
+def guard_holding_claude(s):
+    """Is the guard *actually* holding Claude back right now? Only while it is
+    routed and enforcing: once the user turns routing (or enforcement) off,
+    Claude goes direct, `claude_allowed` False no longer stops anything — and
+    usage must show again instead of "paused" (people quit Tower to see it)."""
+    g = s.get("guard") or {}
+    return (g.get("claude_allowed") is False
+            and (s.get("routing") or {}).get("installed") is True
+            and g.get("enforce") is not False)
+
+
+def usage_gate(s, plan=None):
     """When the guard isn't passing Claude, `/usage` is withheld (running it
     would itself be an off-country / unstable request). Return a (headline,
     detail) explaining whether it's the connection or the location/VPN — or
-    None when usage should render normally."""
-    plan = s.get("plan") or {}
+    None when usage should render normally. `plan` is one account's plan
+    (default: the top-level one); the guard half is the same for every account."""
+    plan = (s.get("plan") or {}) if plan is None else plan
     if plan.get("disabled"):
         return None
     g = s.get("guard") or {}
-    if not (plan.get("gated") or g.get("claude_allowed") is False):
+    if not (plan.get("gated") is True or guard_holding_claude(s)):
         return None
     tc = g.get("target_cc")
     target = cname(tc) if tc else "your country"
@@ -725,13 +793,16 @@ def open_codex(win, s):
 # --------------------------------------------------------------------------- #
 # View model — everything the panels need, derived once per composed frame.
 # --------------------------------------------------------------------------- #
-def agents_view(s):
+def agents_view(s, acct=None):
     """Agents split by what they ask of you. None when the daemon predates
-    the `agents` key (the panels are then omitted, as before)."""
+    the `agents` key (the panels are then omitted, as before). `acct` (an
+    account) keeps only that account's agents — rows are dropped, never
+    reordered."""
     ag = s.get("agents")
     if not isinstance(ag, dict):
         return None
-    sessions = [x for x in (ag.get("sessions") or []) if isinstance(x, dict)]
+    sessions = [x for x in (ag.get("sessions") or []) if isinstance(x, dict)
+                and (acct is None or x.get("account") == acct.get("id"))]
     by_id = {x.get("session_id"): x for x in sessions}
     A = types.SimpleNamespace(need=[], turn=[], working=[], paused=[], resting=[])
     listed = set()
@@ -739,7 +810,10 @@ def agents_view(s):
         if not isinstance(nu, dict):
             continue
         sid = nu.get("session_id")
-        sess = by_id.get(sid) or {}
+        sess = by_id.get(sid)
+        if sess is None and acct is not None:
+            continue                       # another account's (or gone)
+        sess = sess or {}
         if sess.get("dismissed"):
             continue
         reason = nu.get("reason") or sess.get("status") or ""
@@ -763,6 +837,10 @@ def agents_view(s):
     summary = ag.get("summary") or {}
     A.working_n = summary.get("working", len(A.working)) or 0
     A.done_today = summary.get("done_today", 0) or 0
+    A.acct = acct
+    if acct is not None:                  # the account's own count (daemon's)
+        own = acct.get("agents") if isinstance(acct.get("agents"), dict) else {}
+        A.working_n = own.get("working", len(A.working)) or 0
     A.coll = None
     for c in (ag.get("collisions") or []):
         if not isinstance(c, dict):
@@ -789,6 +867,75 @@ def agents_view(s):
                         f"old proxy — safe until restart")
         A.guard_color = C_DIM
     return A
+
+
+# ---- accounts ------------------------------------------------------------ #
+# Several Claude subscriptions, each its own config dir (docs/ACCOUNTS.md).
+# The daemon finds them, names them and reads each one's plan; the dashboard
+# only lays out what state.json says — and while `accounts.multi` is absent or
+# false, nothing below draws a single cell (the dashboard is exactly as before).
+_ACCT_FILTER = [None]     # the account id AGENTS is narrowed to (`f`), or None
+
+
+def accounts_list(s):
+    """Every account the daemon lists, in its (slot) order — or [] when the
+    daemon predates accounts."""
+    a = s.get("accounts")
+    if not isinstance(a, dict):
+        return []
+    return [x for x in (a.get("list") or [])
+            if isinstance(x, dict) and x.get("id") and not x.get("hidden")]
+
+
+def accounts_multi(s):
+    a = s.get("accounts")
+    return bool(isinstance(a, dict) and a.get("multi")) and len(accounts_list(s)) > 1
+
+
+def acct_color(a):
+    sl = a.get("slot")
+    return C_SLOTS[sl % len(C_SLOTS)] if isinstance(sl, int) and sl >= 0 else C_DIM
+
+
+def acct_name(a):
+    return str(a.get("name") or os.path.basename(str(a.get("dir") or "")) or "Account")
+
+
+def acct_tag(a):
+    """The short text tag an agent row wears: the alias (`cw`), else the
+    name's initial — text, so it survives NO_COLOR."""
+    return str(a.get("alias") or acct_name(a)[:1].upper() or "?")
+
+
+def acct_plan(s, a):
+    """An account's plan — its own, or (the primary) the top-level one."""
+    p = a.get("plan")
+    if isinstance(p, dict):
+        return p
+    return (s.get("plan") or {}) if a.get("primary") else {}
+
+
+def acct_filter(s):
+    """The account AGENTS is narrowed to — only while several accounts are on
+    screen and that one still exists; otherwise the filter quietly lapses."""
+    fid = _ACCT_FILTER[0]
+    if not fid or not accounts_multi(s):
+        return None
+    return next((a for a in accounts_list(s) if a.get("id") == fid), None)
+
+
+def cycle_filter(s):
+    """all → each account in slot order → all."""
+    ids = [a.get("id") for a in accounts_list(s)] if accounts_multi(s) else []
+    cur = _ACCT_FILTER[0]
+    if not ids:
+        _ACCT_FILTER[0] = None
+    elif cur not in ids:
+        _ACCT_FILTER[0] = ids[0]
+    else:
+        i = ids.index(cur) + 1
+        _ACCT_FILTER[0] = ids[i] if i < len(ids) else None
+    _frame[0] = None                      # a local change: recompose now
 
 
 def view(s, now):
@@ -825,7 +972,13 @@ def view(s, now):
     V.desk = apps.get("desktop") if isinstance(apps.get("desktop"), dict) else {}
     # Desktop earns a line only when there's a gap to act on.
     V.desk_gap = bool(V.desk.get("running")) and V.desk.get("guarded") is not True
-    V.ag = agents_view(s)
+    V.accts = accounts_list(s) if accounts_multi(s) else []
+    V.multi = bool(V.accts)
+    V.acct_by_id = {a.get("id"): a for a in V.accts}
+    V.filt = acct_filter(s)
+    # The header and every warning count all agents; only AGENTS narrows.
+    V.ag_all = agents_view(s)
+    V.ag = agents_view(s, V.filt) if V.filt else V.ag_all
     V.gate = usage_gate(s)
     V.raw = s
     V.req = req_view(s, now)
@@ -1401,8 +1554,20 @@ def _pending_detail(sess):
     return str(sess.get("activity") or "")
 
 
-def _agent_line(V, row, kind, prio, nw, mw, narrow=False):
-    """One agent: mark · project · model · activity, the turn clock right."""
+def _acct_segs(V, sess, tagw):
+    """The small account tag beside an agent's name (several accounts only):
+    its alias in the account's slot color, padded so the columns stay put."""
+    if not tagw:
+        return []
+    a = V.acct_by_id.get(sess.get("account"))
+    t = acct_tag(a) if a else ""
+    return [sg(pad(clip(t, tagw), tagw), cp(acct_color(a)) if a else cp(C_DIM)),
+            sg("  ")]
+
+
+def _agent_line(V, row, kind, prio, nw, mw, narrow=False, tagw=0):
+    """One agent: mark · project · [account] · model · activity, the turn
+    clock right."""
     reason, sess, since, sid = row
     frames = _mark_frames(sess)
     now = time.time()
@@ -1449,7 +1614,7 @@ def _agent_line(V, row, kind, prio, nw, mw, narrow=False):
         when = ago(since or sess.get("status_since"))
         right = [_dim(when)] if when else []
     segs = [sg(mark, mattr, fx), sg("  "), sg(pad(_name(sess), nw), name_attr),
-            sg("  ")]
+            sg("  ")] + _acct_segs(V, sess, tagw)
     if mw:
         has_model = sess.get("model") or sess.get("model_family")
         segs.append(_dim(pad(model_label(sess) if has_model else "", mw) + "  "))
@@ -1537,8 +1702,14 @@ def p_agents(V, iw):
     ms = [tw(clean(model_label(r[1]))) for _, r in rows
           if r[1].get("model") or r[1].get("model_family")]
     mw = min(20, max(ms or [0]))
-    if iw < 3 + nw + 2 + mw + 2 + 14 + 18:   # the activity keeps room to read
-        mw = 0
+    # The account tag (several accounts): as wide as the widest tag in use.
+    tagw = min(6, max([tw(clean(acct_tag(V.acct_by_id[r[1].get("account")])))
+                       for _, r in rows
+                       if r[1].get("account") in V.acct_by_id] or [0]))
+    if tagw and iw < 3 + nw + 2 + tagw + 2 + 14 + 18:
+        tagw = 0                          # the tag goes before the activity does
+    if iw < 3 + nw + 2 + (tagw + 2 if tagw else 0) + mw + 2 + 14 + 18:
+        mw = 0                            # the activity keeps room to read
     lim = 4 if iw >= 70 else 2
     base = {"need": 900, "working": 700, "turn": 600, "paused": 550}
 
@@ -1551,7 +1722,8 @@ def p_agents(V, iw):
         if A.guard_line:
             lines.append(ln(sg(A.guard_line, cp(A.guard_color)), prio=970))
         for i, (kind, r) in enumerate(rows):
-            lines.append(_agent_line(V, r, kind, base[kind] - i * 0.01, nw, mw, narrow))
+            lines.append(_agent_line(V, r, kind, base[kind] - i * 0.01, nw, mw,
+                                     narrow, tagw))
             if i in det:                  # what it was asked
                 lines += _detail_line(r[1], r[3], 250 - i * 0.01)
             if i in meta:                 # where it works, how much it did
@@ -1560,7 +1732,12 @@ def p_agents(V, iw):
                 # Trees fold away before any agent row does.
                 lines += _tree_lines(r[1], r[3], 300 - i * 0.01,
                                      99 if i in full else lim)
-        if not rows:
+        if not rows and A.acct is not None:
+            lines.append(ln(_dim(f"No agents running on {acct_name(A.acct)}"),
+                            prio=650))
+            lines.append(ln(_dim("press  f  to show every account's agents"),
+                            prio=2))
+        elif not rows:
             lines.append(ln(_dim("No agents running"), prio=650))
             lines.append(ln(_dim("start  claude  in any terminal — it shows up here"),
                             prio=2))
@@ -1603,7 +1780,11 @@ def p_agents(V, iw):
     summary = ([sg(f"{len(A.need)} need you", cp(C_WARN) | B), _dim("  ·  ")]
                if A.need else []) + [_dim(f"{A.working_n} working")]
     nrows = sum(1 for l in calm if l[2] >= 550)
-    p = Panel("AGENTS", richer[::-1] + [calm], summary=summary, right=right,
+    title = "AGENTS"
+    if A.acct is not None:                # narrowed to one account (`f`)
+        title = [sg("AGENTS", cp(C_DIM)), sg("  ●", cp(acct_color(A.acct)) | B),
+                 sg(" " + acct_name(A.acct), cp(C_TITLE)), _dim(" only")]
+    p = Panel(title, richer[::-1] + [calm], summary=summary, right=right,
               least=max(1, min(6, nrows)), more=(550, _more("agents")),
               calm=len(calm))
     p.eager = True                        # the live thing: it gets rich first
@@ -1744,6 +1925,192 @@ def p_plan(V, iw):
         variants = [rich, clocked + traffic + cost] + variants
     return Panel("PLAN", variants, summary=summ, right=right, act="planrefresh",
                  least=min(2, len(meters)) or 1, calm=calm)
+
+
+# ---- ACCOUNTS (the strip over the columns) --------------------------------- #
+# One line per Claude account: who it is, how much of its plan is left, and
+# what its agents are doing — the same grammar as PLAN (bold % white → amber ≥
+# 60 → red ≥ 85, a slim meter, ↻ the reset) and AGENTS (amber needs-you).
+# Every line drops detail at the same step, so the columns stay a table.
+ACCT_LEVELS = (  # (meter cells, reset form, plan label, alias chip, terse)
+    (14, "long", True, True, False), (10, "short", True, True, False),
+    (6, "short", True, True, False), (0, "short", True, True, False),
+    (0, None, True, True, False), (0, None, False, True, False),
+    (0, None, False, False, False), (0, None, False, False, True))
+
+
+def _clip_segs(segs, w):
+    """Segments cut to exactly ≤ w cells (the cut one ends in …)."""
+    out, used = [], 0
+    for seg in segs:
+        n = tw(clean(seg[0]))
+        if used + n <= w:
+            out.append(seg)
+            used += n
+            continue
+        if w - used > 0:
+            out.append((clip(clean(seg[0]), w - used),) + tuple(seg[1:]))
+        break
+    return out
+
+
+def _acct_agents(a, act, terse=False):
+    own = a.get("agents") if isinstance(a.get("agents"), dict) else {}
+    work, need = own.get("working") or 0, own.get("needs") or 0
+    out = []
+    if work:
+        out += [_val(str(work), act=act), _dim(" working", act=act)]
+    if need:
+        out += ([_dim(" · ", act=act)] if out else []) + [
+            sg(f"{need} need{'s' if need == 1 else ''} you" if not terse
+               else f"{need} need you", cp(C_WARN) | B, act=act)]
+    if not out:
+        out = [_dim(("idle" if terse else "no agents at work")
+                    if not own.get("total") else
+                    f"{own.get('total')} resting", act=act)]
+    return out
+
+
+def _acct_body(V, a, plan, meter_w, reset, act, terse=False):
+    """What the account's plan says right now, honestly: signed out, checking,
+    paused by the guard, off, fetching — or the two meters."""
+    if a.get("signed_in") is False:
+        if terse:
+            return [sg("signed out", cp(C_WARN) | B, act=act),
+                    _dim(" · L", act=act)]
+        return [sg("not signed in", cp(C_WARN) | B, act=act),
+                _dim(" — press ", act=act), _val("L", act=act),
+                _dim(" to sign in", act=act)]
+    gate = usage_gate(V.raw, plan)
+    if gate:
+        why = "connection" if "connection" in gate[0] else "location"
+        return [sg(f"paused — {why}" if terse else f"usage paused — {why}",
+                   cp(C_WARN), act=act)]
+    if plan.get("disabled"):
+        return [_dim("live limits off", act=act)]
+    if not plan.get("ok"):
+        if a.get("signed_in") is None and not plan.get("error"):
+            return [_dim("checking sign-in…", act=act)]
+        if plan.get("error"):
+            return [sg("usage unavailable", cp(C_WARN), act=act)]
+        return [_dim("fetching usage…", act=act)]
+    out = []
+    node = plan.get("session")
+    if isinstance(node, dict) and isinstance(node.get("pct"), (int, float)):
+        p = int(node["pct"])
+        out += [_dim("" if terse else "Session ", act=act),
+                sg(f"{p:>3}%", cp(pcolor(p)) | B, act=act)]
+        if meter_w:
+            fill, track = meter(p / 100.0, meter_w)
+            out += [sg(" "), sg(fill, cp(pcolor(p)) | B, act=act),
+                    sg(track, cp(C_LINE), act=act)]
+        if reset:
+            # A fixed width, so every account's Week starts in one column.
+            rt = reset_text(node)
+            if rt:
+                rt = (("resets " + rt) if reset == "long" else
+                      "↻ " + (rt[3:] if rt.startswith("in ") else rt))
+            out.append(_dim("  " + pad(rt, 17 if reset == "long" else 9), act=act))
+    node = plan.get("week")
+    if isinstance(node, dict) and isinstance(node.get("pct"), (int, float)):
+        p = int(node["pct"])
+        out += ([_dim(" · " if terse else "   ", act=act)] if out else []) + [
+            _dim("" if terse else "Week ", act=act),
+            sg(f"{p}%", cp(pcolor(p)) | B, act=act)]
+    return out or [_dim("no limits reported", act=act)]
+
+
+def account_cells(V, w, level=False):
+    """Each account as (left segs, right segs) at the richest level at which
+    every one of them fits in w cells — one level for all, so they align.
+    `level` also returns that level's index (0 = everything)."""
+    accts = V.accts
+    names = [clean(acct_name(a)) for a in accts]
+    nw = min(16, max(tw(n) for n in names))
+    aw = max([tw(clean(str(a.get("alias")))) for a in accts if a.get("alias")] or [0])
+    pw = min(10, max([tw(clean(str(a.get("plan_label") or ""))) for a in accts] or [0]))
+    best = None
+    for li, (mw, reset, show_plan, show_alias, terse) in enumerate(ACCT_LEVELS):
+        cells = []
+        for a, nm in zip(accts, names):
+            act = ("account", a.get("id"))
+            plan = acct_plan(V.raw, a)
+            left = [sg("●", cp(acct_color(a)) | B, act=act), sg(" "),
+                    sg(pad(clip(nm, nw), nw), cp(C_TITLE) | B, act=act)]
+            if show_alias and aw:
+                al = a.get("alias")
+                left += [sg("  "), sg(pad(f" {al} " if al else "", aw + 2),
+                                      (cp(C_DIM) | curses.A_REVERSE) if al else 0,
+                                      act=act)]
+            if show_plan and pw:
+                left += [sg("  "), _dim(pad(clip(str(a.get("plan_label") or ""), pw), pw),
+                                        act=act)]
+            left += [sg("  " if terse else "   ")] + _acct_body(
+                V, a, plan, mw, reset, act, terse)
+            cells.append((left, _acct_agents(a, act, terse)))
+        best = cells
+        if all(_segw(l) + 3 + _segw(r) <= w for l, r in cells):
+            break
+    return (best, li) if level else best
+
+
+def _cell(left, right, w):
+    """One account in exactly w cells: content left, its agents right-aligned
+    (they give way first when the two can't share the row)."""
+    lw, rw = _segw(left), _segw(right)
+    if lw + 3 + rw <= w:
+        return left + [sg(" " * (w - lw - rw))] + right
+    left = _clip_segs(left, w)
+    return left + [sg(" " * (w - _segw(left)))]
+
+
+def accounts_strip(V, W, room, two=None):
+    """The ACCOUNTS strip over the columns, as a Panel, or None (one account,
+    or a daemon without accounts). Two side-by-side columns when each still
+    holds a whole line; collapsed to its one-line summary when the screen
+    can't spare the rows (`room` = the rows the columns could give up)."""
+    if not V.multi:
+        return None
+    iw = W - 4
+    n = len(V.accts)
+    if two is None:
+        # Side by side only while each half still keeps its meter.
+        two = (n >= 2 and iw >= 2 * 72 + 4
+               and account_cells(V, (iw - 4) // 2, level=True)[1] <= 2)
+    cw = (iw - 4) // 2 if two else iw
+    cells = account_cells(V, cw)
+    lines = []
+    if two:
+        for i in range(0, n, 2):
+            row = _cell(*cells[i], cw) + [sg("    ")]
+            if i + 1 < n:
+                row += _cell(*cells[i + 1], cw)
+            lines.append(ln(*row, prio=900 - i))
+    else:
+        for i, (l, r) in enumerate(cells):
+            lines.append(ln(*l, right=r, prio=900 - i,
+                            act=("account", V.accts[i].get("id"))))
+    summ = []
+    for a in V.accts:
+        plan = acct_plan(V.raw, a)
+        node = plan.get("session") if isinstance(plan.get("session"), dict) else {}
+        p = node.get("pct") if not usage_gate(V.raw, plan) and plan.get("ok") else None
+        summ += ([_dim("   ")] if summ else []) + [
+            sg("●", cp(acct_color(a)) | B), sg(" " + acct_name(a), cp(C_TITLE))]
+        if a.get("signed_in") is False:
+            summ.append(_dim(" signed out"))
+        elif isinstance(p, (int, float)):
+            summ.append(sg(f" {int(p)}%", cp(pcolor(int(p))) | B))
+    flt = acct_filter(V.raw)
+    right = [_dim("f "), sg(acct_name(flt), cp(acct_color(flt)))] if flt else [
+        _dim("A accounts  ·  f filter")]
+    panel = Panel("ACCOUNTS", [lines], summary=summ, right=right, act="accounts")
+    rows = len(lines) + 2
+    if rows > room:
+        if room < 0:                      # not even a line to spare: AGENTS first
+            return None
+        rows = 1
+    return panel, rows, two
 
 
 # ---- NETWORK + REQUESTS --------------------------------------------------- #
@@ -2572,7 +2939,7 @@ def header(fr, V, x0, W, y=0):
     else:
         left.append(sg(V.label, cp(lc) | B))
     chips = []                           # (priority, segs), in display order
-    A = V.ag
+    A = V.ag_all
     if A:
         if A.need:
             chips.append((90, [sg(f"! {len(A.need)} need{'s' if len(A.need) == 1 else ''} you",
@@ -2604,10 +2971,11 @@ def header(fr, V, x0, W, y=0):
             put_segs(fr, y, x0 + W - 2 - rw, rw, segs)
 
 
-def footer(fr, x0, W, y=None):
+def footer(fr, x0, W, y=None, extra=()):
     y = fr.h - 1 if y is None else y
     avail = W - 4
-    items = [(U("⏎", "Enter") if k == "⏎" else k, lab, pr) for k, lab, pr in HINTS]
+    items = [(U("⏎", "Enter") if k == "⏎" else k, lab, pr)
+             for k, lab, pr in HINTS + tuple(extra)]
     chosen, used = set(), 0
     for i in sorted(range(len(items)), key=lambda i: -items[i][2]):
         k, lab, _ = items[i]
@@ -2625,7 +2993,7 @@ def footer(fr, x0, W, y=None):
     fr.hit(y, 0, fr.w - 1, "menu", 2)    # click the footer → actions menu
 
 
-def tiny_lines(V):
+def tiny_lines(V, iw=58):
     """The status card, most important first by priority."""
     vc = C_WARN if V.pending and V.color == C_GOOD else V.color
     L = [ln(sg(V.radar, cp(V.rcolor) | B, V.rfx), sg("  "),
@@ -2638,7 +3006,7 @@ def tiny_lines(V):
     if V.desk_gap:
         L.append(ln(sg("Desktop running unguarded", cp(C_WARN) | B),
                     right=[_dim("d")], act="desktop", prio=960))
-    A = V.ag
+    A = V.ag_all
     if A:
         for i, row in enumerate(A.need[:2]):
             L.append(_agent_line(V, row, "need", 880 - i, min(14, tw(_name(row[1]))), 0))
@@ -2661,8 +3029,12 @@ def tiny_lines(V):
                 segs += [sg(label + " ", cp(C_TITLE)), sg(f"{p}%", cp(pcolor(p)) | B)]
                 if key == "session" and reset_short(node):
                     segs.append(_dim(" " + reset_short(node)))
-        if segs:
+        if segs and not V.multi:
             L.append(ln(*segs, prio=700))
+    if V.multi and not V.gate:            # one compact line per account
+        for i, (l, r) in enumerate(account_cells(V, iw)):
+            L.append(ln(*l, right=r, prio=700 - i * 0.1,
+                        act=("account", V.accts[i].get("id"))))
     if V.has_net:
         L.append(ln(*net_status(V, short=True), prio=650))
     if V.loc.get("status") == "OK":
@@ -2677,7 +3049,7 @@ def tiny_lines(V):
 
 def layout_tiny(fr, V):
     h, w = fr.h, fr.w
-    lines = tiny_lines(V)
+    lines = tiny_lines(V, (min(w - 2, 64) - 4) if w >= 24 and h >= 5 else w - 1)
     enter = U("⏎", "Enter")
     hints = [_dim(enter), sg(" menu   ", cp(C_LINE)), _dim("?"),
              sg(" help   ", cp(C_LINE)), _dim("q"), sg(" quit", cp(C_LINE))]
@@ -2783,6 +3155,9 @@ def plan_grid(V, grid, w, H):
     return W, widths, [ps(c) for c in range(len(cols))], L
 
 
+STRIP_KEEP = 14       # rows the columns keep before the strip collapses
+
+
 def compose(s, h, w, now):
     fr = Frame(h, w)
     V = view(s, now)
@@ -2793,6 +3168,16 @@ def compose(s, h, w, now):
     roomy = h >= 30                       # a breath under the header / over the footer
     top = 2 if roomy else 1
     H = h - top - (2 if roomy else 1)
+    # Several accounts: their strip sits over the columns, which give up its
+    # rows (and a gap) — collapsed to one line before they'd starve.
+    # (measured at the narrowest width a grid of this class may take, so the
+    # strip it later draws at the grid's own width is never denser than this)
+    strip = accounts_strip(V, min(min(w - 2, GRID_MAX_W[g]) for g in GRIDS[cls]),
+                           H - 1 - STRIP_KEEP)
+    sh = 0
+    if strip:
+        sh = strip[1] + (1 if strip[1] > 1 else 0)   # a collapsed strip: no gap
+        H -= sh
     # The grid is chosen on a resize and re-weighed every GRID_RECHECK_S, never
     # on every state change — so the layout can't flip back and forth as an
     # agent comes and goes, and the alternatives cost nothing in between.
@@ -2815,10 +3200,16 @@ def compose(s, h, w, now):
     x0 = (w - W) // 2
     off = (H - L) // 2                    # short of the screen: center it all
     header(fr, V, x0, W, y=off)
-    footer(fr, x0, W, y=h - 1 - (H - L - off))
+    footer(fr, x0, W, y=h - 1 - (H - L - off),
+           extra=(("A", "accounts", 58), ("f", "filter", 35)) if V.multi else ())
+    if strip:
+        # (rebuilt at the grid's own width, so its columns match the panels')
+        # (same shape as measured: the rows already left the columns)
+        sp, _, _ = accounts_strip(V, W, 0, two=strip[2])
+        draw_panel(fr, top + off, x0, strip[1], W, sp)
     x = x0
     for cw, panels in zip(widths, cols):
-        column(fr, panels, top + off, x, cw, L)
+        column(fr, panels, top + off + sh, x, cw, L)
         x += cw + 2
     return fr
 
@@ -2914,6 +3305,13 @@ def confirm(win, msg):
 
 
 def _agents_working(s):
+    """Claude agents at work right now — what a danger warning quotes. The
+    daemon's own count of Claude agents (Codex rows excluded) when it sends
+    one; otherwise counted here, as before."""
+    summary = (s.get("agents") or {}).get("summary") or {}
+    n = summary.get("working_claude") if isinstance(summary, dict) else None
+    if isinstance(n, int):
+        return n
     sessions = ((s.get("agents") or {}).get("sessions")) or []
     return sum(1 for a in sessions
                if a.get("status") == "working" and not a.get("dismissed"))
@@ -3202,18 +3600,29 @@ HELP = [
 ]
 
 
-def help_modal(win):
+# Shown only to a daemon that knows accounts (docs/ACCOUNTS.md).
+ACCOUNT_HELP = [
+    ("A / L", "Claude accounts — rename, add another (c, cw…) · L signs one in"),
+    ("f", "AGENTS: one account's agents → the next → all"),   # several only
+]
+
+
+def help_modal(win, s=None):
     """Centered, self-explaining key reference. Any key closes it."""
+    rows = list(HELP)
+    if isinstance((s or {}).get("accounts"), dict):
+        k = next(i for i, r in enumerate(rows) if r[0] == "?")
+        rows[k:k] = ACCOUNT_HELP if accounts_multi(s) else ACCOUNT_HELP[:1]
     win.nodelay(False)
     win.timeout(-1)
     try:
         h, w = win.getmaxyx()
         bw = min(80, w - 2)
-        bh = min(len(HELP) + 5, h - 2)
+        bh = min(len(rows) + 5, h - 2)
         by = max(0, (h - bh) // 2)
         bx = max(0, (w - bw) // 2)
         draw_box(win, by, bx, bh, bw, "HELP · WHAT EACH KEY DOES")
-        for r, (key, desc) in enumerate(HELP):
+        for r, (key, desc) in enumerate(rows):
             yy = by + 2 + r
             if yy >= by + bh - 2:
                 break
@@ -3473,6 +3882,272 @@ def procs_modal(win, s):
         win.timeout(TICK_MS)
 
 
+# --------------------------------------------------------------------------- #
+# Accounts — rename, sign in, add, narrow AGENTS to one. The daemon does each
+# (docs/ACCOUNTS.md); these only ask for the words and show the answer.
+# --------------------------------------------------------------------------- #
+def prompt_text(win, title, body, initial="", maxlen=40):
+    """A centered one-line text field. -> the text (stripped), or None on Esc."""
+    buf = list(initial)
+    win.nodelay(False)
+    win.timeout(-1)
+    try:
+        try:
+            curses.curs_set(1)
+        except curses.error:
+            pass
+        while True:
+            h, w = win.getmaxyx()
+            bw = min(64, w - 2)
+            inner = max(8, bw - 6)
+            lines = []
+            for j, para in enumerate(body):
+                lines += ([""] if j else []) + (textwrap.wrap(para, inner) or [""])
+            bh = min(h, len(lines) + 7)
+            by, bx = max(0, (h - bh) // 2), max(0, (w - bw) // 2)
+            draw_box(win, by, bx, bh, bw, title, C_TITLE)
+            for i, t in enumerate(lines[:max(0, bh - 7)]):
+                safe_addstr(win, by + 2 + i, bx + 3, t, cp(C_TITLE))
+            text = "".join(buf)
+            shown = text if tw(text) < inner - 2 else ELL + text[-(inner - 4):]
+            fy = by + bh - 4
+            safe_addstr(win, fy, bx + 3, "› " + shown, cp(C_TITLE) | B)
+            safe_addstr(win, by + bh - 2, bx + 3,
+                        clip("Enter save  ·  Esc cancel  ·  ^U clear", inner),
+                        cp(C_DIM))
+            try:
+                win.move(fy, min(bx + 5 + tw(shown), w - 1))
+            except curses.error:
+                pass
+            win.noutrefresh()
+            curses.doupdate()
+            try:
+                ch = win.get_wch()
+            except curses.error:
+                continue
+            if ch in ("\n", "\r") or ch == curses.KEY_ENTER:
+                return "".join(buf).strip()
+            if ch == "\x1b":
+                return None
+            if ch in ("\x7f", "\b", curses.KEY_BACKSPACE, 127, 8):
+                if buf:
+                    buf.pop()
+            elif ch == "\x15":
+                buf = []
+            elif isinstance(ch, str) and ch.isprintable() and len(buf) < maxlen:
+                buf.append(ch)
+    finally:
+        try:
+            curses.curs_set(0)
+        except curses.error:
+            pass
+        _restore_tick(win)
+
+
+def info_modal(win, title, body, copy=None):
+    """Words to read — and, with `copy`, a line to take away: shown on its
+    own row, `c` copies it, and the mouse is released while it's up so the
+    terminal's own selection works too. Any other key closes."""
+    win.nodelay(False)
+    win.timeout(-1)
+    try:
+        curses.mousemask(0)
+    except curses.error:
+        pass
+    note = ""
+    try:
+        while True:
+            h, w = win.getmaxyx()
+            bw = min(78, w - 2)
+            inner = max(8, bw - 6)
+            lines = [(t, 0) for para in body
+                     for t in (textwrap.wrap(para, inner) or [""])]
+            if copy:
+                lines += [("", 0)] + [(t, 1) for t in
+                                      textwrap.wrap(copy, inner,
+                                                    break_on_hyphens=False)]
+            bh = min(h, len(lines) + 5)
+            by, bx = max(0, (h - bh) // 2), max(0, (w - bw) // 2)
+            draw_box(win, by, bx, bh, bw, title, C_TITLE)
+            for i, (t, kind) in enumerate(lines[:max(0, bh - 5)]):
+                safe_addstr(win, by + 2 + i, bx + 3, t,
+                            cp(C_TITLE) | B if kind else cp(C_TITLE))
+            hint = note or ("c copy  ·  any other key closes" if copy
+                            else "press any key to close")
+            safe_addstr(win, by + bh - 2, bx + 3, clip(hint, inner), cp(C_DIM))
+            win.noutrefresh()
+            curses.doupdate()
+            ch = win.getch()
+            if copy and ch in (ord("c"), ord("C")):
+                note = ("copied to the clipboard  ·  any key closes"
+                        if copy_text(copy) else
+                        "no clipboard tool here — select the line above")
+                continue
+            if ch == curses.KEY_RESIZE:
+                continue
+            return
+    finally:
+        try:
+            curses.mousemask(MOUSE_B1 | MOUSE_WHEEL_UP | MOUSE_WHEEL_DOWN)
+        except curses.error:
+            pass
+        _restore_tick(win)
+
+
+def rename_account(win, a):
+    name = prompt_text(win, "RENAME ACCOUNT",
+                       [f"A name for {a.get('dir') or 'this account'}.",
+                        "Leave it empty to go back to the name Tower found."],
+                       initial=str(a.get("name") or ""))
+    if name is None:
+        return
+    request({"cmd": "account_rename", "id": a.get("id"), "name": name},
+            a.get("id"), timeout=1.5)
+
+
+def login_account(win, a):
+    """Sign in runs Claude's own `auth login` in a terminal the daemon opens; where
+    it can't open one, the command to run is shown (and copyable)."""
+    aid = a.get("id")
+    res = request({"cmd": "account_login", "id": aid}, aid, timeout=4.0)
+    if res and res.get("ok"):
+        info_modal(win, "SIGN IN", [
+            f"A terminal opened to sign {acct_name(a)} in to Claude.",
+            "Finish signing in there — Tower picks the account up on its own."])
+        return
+    cmd = (res or {}).get("command") or (
+        f"{a.get('launch') or 'claude'} auth login")
+    info_modal(win, "SIGN IN", [
+        f"Run this in any terminal to sign {acct_name(a)} in to Claude:"], copy=cmd)
+
+
+def add_account(win):
+    name = prompt_text(win, "ADD A CLAUDE ACCOUNT", [
+        "Another Claude subscription gets its own config dir, so it keeps its "
+        "own login, limits and agents — and Tower guards it like the first.",
+        "What should it be called? (e.g. Work, Client)"])
+    if not name:
+        return
+    rid = uuid.uuid4().hex
+    res = request({"cmd": "account_add", "name": name, "id": rid}, rid, timeout=5.0)
+    if not res:
+        info_modal(win, "ADD ACCOUNT", [
+            "Tower didn't answer in time — it may still be adding it. It shows "
+            "up in the ACCOUNTS strip once it's there."])
+        return
+    if res.get("ok") is False or res.get("error"):
+        info_modal(win, "ADD ACCOUNT", [
+            "Couldn't add it: " + str(res.get("error") or "unknown error")])
+        return
+    body = [f"“{name}” is set up in {res.get('dir') or 'its own config dir'}.",
+            "Add this line to your shell rc (~/.zshrc or ~/.bashrc), open a new "
+            "terminal, and sign in once (press L here, or run /login):"]
+    line = res.get("alias_line") or res.get("launch") or ""
+    if not res.get("alias_line") and res.get("launch"):
+        body[1] = "Launch it with this command, then sign in once (L here):"
+    info_modal(win, "ACCOUNT ADDED", body, copy=line or None)
+
+
+def accounts_modal(win, sel_id=None):
+    """Every account, one row each; act on the selected one. Returns None."""
+    idx = 0
+    win.nodelay(False)
+    win.timeout(300)
+    try:
+        while True:
+            s = read_state() or {}
+            accts = accounts_list(s)
+            ids = [a.get("id") for a in accts]
+            if sel_id in ids:
+                idx, sel_id = ids.index(sel_id), None
+            idx = max(0, min(idx, len(accts) - 1)) if accts else 0
+            h, w = win.getmaxyx()
+            bw = min(84, w - 2)
+            inner = bw - 6
+            bh = min(h - 2, len(accts) + 10)
+            by, bx = max(0, (h - bh) // 2), max(0, (w - bw) // 2)
+            draw_box(win, by, bx, bh, bw, "CLAUDE ACCOUNTS")
+            nw = min(16, max([tw(clean(acct_name(a))) for a in accts] or [4]))
+            for r, a in enumerate(accts):
+                yy = by + 2 + r
+                if yy >= by + bh - 6:
+                    break
+                sel = r == idx
+                rev = curses.A_REVERSE if sel else 0
+                st = ("not signed in" if a.get("signed_in") is False else
+                      "checking…" if a.get("signed_in") is None else
+                      str(a.get("email") or "signed in"))
+                safe_addstr(win, yy, bx + 3, "●", cp(acct_color(a)) | B)
+                row = (("› " if sel else "  ") + pad(clip(acct_name(a), nw), nw)
+                       + "  " + pad(str(a.get("alias") or ""), 4)
+                       + "  " + pad(str(a.get("plan_label") or ""), 9) + "  " + st)
+                safe_addstr(win, yy, bx + 5, pad(clip(row, inner - 2), inner - 2),
+                            cp(C_WARN if a.get("signed_in") is False else C_TITLE)
+                            | rev | (B if sel else 0))
+            if accts:
+                a = accts[idx]
+                flt = _ACCT_FILTER[0] == a.get("id")
+                det = [("folder", str(a.get("dir") or "")),
+                       ("launch", str(a.get("alias") or a.get("launch") or "")),
+                       ("org", str(a.get("org") or ""))]
+                yy = by + bh - 6
+                for k, v in det:
+                    if v:
+                        safe_addstr(win, yy, bx + 3, f"{k:<8}", cp(C_DIM))
+                        safe_addstr(win, yy, bx + 11, clip(v, inner - 8), cp(C_TITLE))
+                        yy += 1
+                keys = ("Enter/n rename  ·  L sign in  ·  "
+                        + ("f all agents" if flt else "f only its agents")
+                        + "  ·  + add  ·  Esc close")
+            else:
+                safe_addstr(win, by + 2, bx + 3, "No accounts reported yet.", cp(C_DIM))
+                keys = "+ add an account  ·  Esc close"
+            safe_addstr(win, by + bh - 2, bx + 3, clip(keys, inner), cp(C_DIM))
+            win.noutrefresh()
+            curses.doupdate()
+            ch = win.getch()
+            if ch == -1:
+                continue
+            if ch in (27, ord("q")):
+                return None
+            a = accts[idx] if accts else None
+            if ch in (curses.KEY_UP, ord("k")) and accts:
+                idx = (idx - 1) % len(accts)
+            elif ch in (curses.KEY_DOWN, ord("j")) and accts:
+                idx = (idx + 1) % len(accts)
+            elif ch in (ord("+"), ord("a")):
+                add_account(win)
+            elif a and ch in (curses.KEY_ENTER, 10, 13, ord("n"), ord("r")):
+                rename_account(win, a)
+            elif a and ch in (ord("L"), ord("l")):
+                login_account(win, a)
+            elif a and ch in (ord("f"), ord("F")):
+                _ACCT_FILTER[0] = None if _ACCT_FILTER[0] == a.get("id") else a.get("id")
+                _frame[0] = None
+                return None
+            elif ch == curses.KEY_MOUSE:
+                try:
+                    _, mx, my, _, bs = curses.getmouse()
+                except curses.error:
+                    continue
+                r = my - (by + 2)
+                if bs & MOUSE_B1 and 0 <= r < len(accts):
+                    idx = r
+            win.nodelay(False)
+            win.timeout(300)              # a sub-modal resets the tick; keep ours
+    finally:
+        _restore_tick(win)
+
+
+def signin_key(win, s):
+    """`L` on the dashboard: sign the one signed-out account in, or pick."""
+    out = [a for a in accounts_list(s) if a.get("signed_in") is False]
+    if len(out) == 1:
+        login_account(win, out[0])
+    elif accounts_list(s):
+        accounts_modal(win, out[0].get("id") if out else None)
+
+
 def _desk_val(s):
     d = (s.get("apps") or {}).get("desktop") or {}
     if not d.get("installed"):
@@ -3498,8 +4173,18 @@ def _web_val(s):
     return "window open" if w.get("running") else ""
 
 
+def _accounts_val(s):
+    n = len(accounts_list(s))
+    out = sum(1 for a in accounts_list(s) if a.get("signed_in") is False)
+    if out:
+        return f"{out} signed out"
+    return f"{n} account{'s' if n != 1 else ''}" if n else ""
+
+
 def _menu_note(key, s):
     """The one honest line about the selected action, where it needs one."""
+    if key == "accounts":
+        return "each Claude config dir (c, cw…) — its own login, limits, agents"
     if key == "web":
         w = web_state(s)
         if not w.get("available"):
@@ -3569,6 +4254,9 @@ def actions_menu(win):
                 ("plan", "Live plan limits (runs Claude)",
                  "on" if (s.get("settings") or {}).get("plan_enabled", True) else "off"),
                 ("cost", "Usage & cost details…", ""),
+            ] + ([("accounts", "Claude accounts — rename, sign in, add…",
+                   _accounts_val(s))] if isinstance(s.get("accounts"), dict)
+                 else []) + [
                 ("procs", "Background processes…", ""),
                 ("sep", "", ""),
                 ("stop", "Stop guard & restore Claude, then quit", ""),
@@ -3670,6 +4358,8 @@ def actions_menu(win):
                     send({"cmd": "refreshplan"})
                 elif key == "cost":
                     usage_modal(win)
+                elif key == "accounts":
+                    accounts_modal(win)
                 elif key == "procs":
                     if procs_modal(win, s) == "stopped":
                         return "quit"
@@ -3695,6 +4385,10 @@ def do_click(win, act, s):
     g = s.get("guard") or {}
     if isinstance(act, tuple) and act[0] == "focus":
         send({"cmd": "focus", "session_id": act[1]})
+    elif isinstance(act, tuple) and act[0] == "account":
+        accounts_modal(win, act[1])
+    elif act == "accounts":
+        accounts_modal(win)
     elif act == "route":
         toggle_route(win, s)
     elif act == "enforce":
@@ -3773,7 +4467,26 @@ def _sig(d):
             _r(net.get("internet_ms")), _r(net.get("api_ms")),
             net.get("checked"), st.get("running"),
             round(prog * 50), st.get("at"),      # 2% steps → smooth, cheap
-            ag_sig, json.dumps(d.get("apps"), sort_keys=True))
+            ag_sig, json.dumps(d.get("apps"), sort_keys=True), _acct_sig(d))
+
+
+def _acct_sig(d):
+    """The account fields the strip shows — cheap, and () without accounts."""
+    a = d.get("accounts")
+    if not isinstance(a, dict):
+        return ()
+    out = [a.get("multi")]
+    for x in a.get("list") or []:
+        if not isinstance(x, dict):
+            continue
+        pl = x.get("plan") if isinstance(x.get("plan"), dict) else {}
+        ags = x.get("agents") if isinstance(x.get("agents"), dict) else {}
+        out.append((x.get("id"), x.get("name"), x.get("alias"), x.get("hidden"),
+                    x.get("signed_in"), x.get("plan_label"), x.get("slot"),
+                    pl.get("updated"), pl.get("ok"), pl.get("gated"),
+                    pl.get("refreshing"), pl.get("error"),
+                    ags.get("working"), ags.get("needs"), ags.get("total")))
+    return tuple(out)
 
 
 def run(win):
@@ -3871,8 +4584,17 @@ def run(win):
         elif ch == ord("k"):
             send({"cmd": "recheck"})
             sig_prev = object()
+        elif ch == ord("A") and isinstance(st.get("accounts"), dict):
+            accounts_modal(win)
+            sig_prev = object()
+        elif ch == ord("L") and isinstance(st.get("accounts"), dict):
+            signin_key(win, st)
+            sig_prev = object()
+        elif ch == ord("f") and accounts_multi(st):
+            cycle_filter(st)
+            sig_prev = object()
         elif ch == ord("?"):
-            help_modal(win)
+            help_modal(win, st)
             sig_prev = object()
         elif ch == curses.KEY_MOUSE:
             try:

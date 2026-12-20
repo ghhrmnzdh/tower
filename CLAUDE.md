@@ -5,7 +5,8 @@ Tower: a control tower for your Claude agents — pin Claude Code to a country
 every running Claude agent. One daemon, two front-ends (menubar app + terminal
 dashboard). Formerly Geo Guard, then Corral.
 
-It is Claude-Code-only, and it is an **honest status layer** — a little helper
+It guards Claude Code (every Claude account on the machine — see
+docs/ACCOUNTS.md) and *observes* Codex read-only; it is an **honest status layer** — a little helper
 so Claude is never confused by a shifting location. If something looks wrong
 (off-country, unstable net, a blocked request), that is the app *doing its job*
 and reporting the truth, not the app being broken. There is no need to quit it
@@ -41,7 +42,7 @@ condition (your location or your connection) recovers.
 - `packaging/deb/` — the Debian/Ubuntu package: `build.sh` (plain `dpkg-deb`,
   no debhelper), the systemd **user** unit, wrappers, man pages, and
   `ci-smoke.sh` (install → run → SIGTERM un-routes → remove, in a container).
-- `docs/` — ARCHITECTURE.md, DESIGN.md, APP.md, TUI.md, LINUX.md.
+- `docs/` — ARCHITECTURE.md, DESIGN.md, APP.md, TUI.md, LINUX.md, ACCOUNTS.md.
 - One Debian package with all three parts. GTK3 + the indicator bindings are
   **Recommends, never Depends** — that is what lets the same .deb install on a
   headless box (`--no-install-recommends`) and still arm the guard there. So
@@ -76,8 +77,11 @@ condition (your location or your connection) recovers.
   edge-unreachable — is blocked. There is no allow-through fallback; the cure
   for false blocks is durable, accurate detection (multi-source geo in
   `geo_loop`), not letting unconfirmed traffic through. `claude -p /usage` is
-  itself a Claude request: it is gated on the *same* predicate
-  (`State.claude_allowed()`) and never runs off-country or on an unstable net.
+  itself a Claude request: it is gated on the *same* predicate as the proxy
+  (`State.usage_allowed()` — `claude_allowed()` while the guard is enforcing)
+  and never runs off-country or on an unstable net while the guard is ON. Once
+  the user has switched the guard off, usage runs like Claude itself does:
+  direct. Never make the user quit Tower to see their usage.
   The one intentional pass-through: while routing is ON the gate is fully
   fail-closed, but a double-confirmed route-OFF sets `State.routed = False`, which
   makes `should_block` a pass-through for sessions still pinned to the proxy —
@@ -94,10 +98,14 @@ condition (your location or your connection) recovers.
   budget (`RETRY_ENV`), NOT from a long hold: the hold is pre-CONNECT and a long
   one risks tripping the client's tunnel connect timeout. Don't "fix" the block
   by returning 403, and don't stretch `BLOCK_HOLD_S` to cover outages.
-- **Usage can't be shown when the guard isn't passing.** When `/usage` is
-  gated, front-ends show a *spacious, honest message* (not stale numbers) that
+- **Usage can't be shown when the guard is on but not passing.** When `/usage`
+  is gated, front-ends show a *spacious, honest message* (not stale numbers) that
   says whether it's the **connection** (net) or the **location/VPN** (geo) —
-  driven by `plan.gate_reason` / `guard.net_ok`, never guessed.
+  driven by `plan.gate_reason` / `guard.net_ok`, never guessed. Front-ends
+  treat `guard.claude_allowed == false` as gated ONLY while routing is installed
+  and enforcing; switched off, usage shows. A login with no plan (signed out,
+  API key, Bedrock) replaces the reading wholesale (`plan.no_plan`) — the
+  reason in words, never the old numbers under it.
 - **No Claude request on an unstable connection.** "Unstable" = no trustworthy
   path to Anthropic (offline / captive portal / edge unreachable), NOT merely
   slow — a "degraded" (high-latency but reachable) link still allows traffic.
@@ -143,7 +151,11 @@ condition (your location or your connection) recovers.
   `proxyPinnedCount`; TUI: `danger_confirm` + `_pinned_note`; tray:
   `TowerTray.danger` (two `_ask` dialogs) + `proxy_pinned_count`. A toggle in
   the off-direction must snap back to ON until the second confirmation lands —
-  never leave a switch showing a state the daemon isn't in.
+  never leave a switch showing a state the daemon isn't in. The warning must
+  never *block*: both stages have to be reachable. `DangerAlerts` once dropped
+  stage 2 (dismissing alert 1 ran `cancelDanger()` and wiped it), so the switch
+  could never be turned off and people quit Tower instead — each alert clears
+  only its own stage, and stage 2 is presented on the next runloop turn.
 - **The package starts nothing; the dashboard does.** The `.deb`'s `postinst`
   never enables or starts the daemon (root has no user session to enable it in,
   and a proxy that rewrites `~/.claude/settings.json` should be a knowing
@@ -195,7 +207,18 @@ condition (your location or your connection) recovers.
   the dashboard offers them from its toolbar's **Open Claude** menu, the TUI
   from its actions. Desktop running unguarded is amber, and its fix is the
   explicit "Relaunch guarded".
-- **Codex is fenced per app, and only when launched through the guard.** The
+- **Every Claude account is guarded and observed.** An account is a Claude Code
+  config dir (`~/.claude`, `~/.claude-work` via `CLAUDE_CONFIG_DIR`, …), found
+  with zero setup (`Accounts`: shell-rc aliases, `~/.claude-*`, running
+  processes' env, hook transcript paths). `route_on`/`route_off`/`hooks_on`/
+  `hooks_off` cover EVERY known account's settings.json (`_settings_paths`),
+  deduped by realpath and written *through* symlinks — never replace a linked
+  settings.json with a copy. Each account's `/usage` runs with its own
+  `CLAUDE_CONFIG_DIR` on its own activity (secondaries: full probes only, slower
+  floor; the fast mirror can't carry a per-dir Keychain login). Names come from
+  `claude auth status`; the user's rename (`cfg["account_names"]`) wins. Never
+  read a token to tell accounts apart.
+- **Codex is fenced per app, opt-in, and only when launched through the guard.** The
   Codex desktop app lives inside ChatGPT.app (Electron + a bundled `codex
   app-server` that makes the API calls). `open_codex` starts it with
   `--proxy-server` *and* `HTTPS_PROXY`/`HTTP_PROXY` in its launch environment
@@ -204,8 +227,12 @@ condition (your location or your connection) recovers.
   (`is_openai_host`) with `State.codex_allowed()`: fail-closed on the same geo
   confirmation as Claude, but without the Anthropic path probes. Never edit
   `~/.codex/config.toml` or the shell to route it, and the `codex` CLI is not
-  covered (run it with `HTTPS_PROXY` set yourself). Observation of Codex threads
-  (`CodexWatcher`) is read-only and independent of the fence.
+  covered (run it with `HTTPS_PROXY` set yourself). The fence is OFF until the
+  user first opens Codex through the guard (`cfg["codex_fence"]`); once on it
+  applies to every proxy client's OpenAI traffic. Unguarded Codex is never
+  amber — it's the normal state. Observation of Codex threads (`CodexWatcher`)
+  is read-only and independent of the fence: rows tagged `agent: "codex"`,
+  never counted in guard coverage, danger counts, accounts or plan activity.
 - **Daemon is single-instance** (`flock` on `~/.tower/daemon.lock`).
 - **Front-ends are thin:** read `~/.tower/state.json`, write `cmd/*.json`.
   All logic lives in the daemon. Keep the app and TUI feature-matched

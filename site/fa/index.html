@@ -56,9 +56,11 @@
     "همهٔ ایجنت‌ها و ساب‌ایجنت‌های Claude Code به‌صورت زنده: مدل، سطح تلاش، فعالیت، ابزارها و زمان",
     "صف کارهایی که منتظر شما هستند: خطا، درخواست تأیید، سؤال و بعد نوبت تمام‌شده",
     "هشدار برخورد بین ایجنت‌هایی که روی یک repo یا یک فایل کار می‌کنند",
+    "چند حساب Claude کنار هم: سقف‌های هر پلن و ایجنت‌هایش، پیدا شده از aliasهای شل، بدون راه‌اندازی",
     "مصرف واقعی پلن از claude -p /usage، به‌همراه یک برآورد محلی برچسب‌دار",
     "تشخیص مشکل شبکه: اتصال شما یا Anthropic",
     "گارد کشوری که در تردید بسته می‌ماند: درخواست نگه‌داشته منتظر است، شکست‌خورده نیست",
+    "خاموش کردن گارد از کلید اصلی، با دو بار تأیید، در حالی که مصرف همچنان دیده می‌شود",
     "بیدار نگه داشتن سیستم در حین کار ایجنت‌ها، حتی با درِ بسته",
     "باز کردن Claude Desktop و claude.ai از پشت گارد"
   ],
@@ -74,6 +76,8 @@
     {"@type":"Question","name":"آیا Tower توکن Anthropic یا ترافیک من را می‌خواند؟","acceptedAnswer":{"@type":"Answer","text":"نه. مصرف پلن از دستور خود Claude Code یعنی claude -p /usage خوانده می‌شود؛ ورود را خود Claude انجام می‌دهد و Tower هیچ توکنی را نمی‌خواند. پراکسی ترافیک HTTPS را با CONNECT تونل می‌کند: فقط نام میزبان‌ها را می‌بیند و آنچه می‌فرستید را هرگز رمزگشایی نمی‌کند."}},
     {"@type":"Question","name":"Tower چطور Claude Code را در یک کشور نگه می‌دارد؟","acceptedAnswer":{"@type":"Answer","text":"یک پراکسی محلی کوچک اجرا می‌کند و Claude Code را از طریق بخش env در ~/.claude/settings.json به آن وصل می‌کند، هرگز از طریق shell شما. یک درخواست Claude فقط وقتی رد می‌شود که تأیید شده باشد داخل کشورتان هستید و مسیری قابل‌استفاده تا Anthropic دارید. در غیر این صورت چند لحظه نگه داشته می‌شود و با 503 و Retry-After جواب می‌گیرد؛ پس Claude در چرخندهٔ تلاش دوبارهٔ خودش منتظر می‌ماند و خودش ادامه می‌دهد."}},
     {"@type":"Question","name":"Tower از کجا می‌داند هر ایجنت چه می‌کند؟","acceptedAnswer":{"@type":"Answer","text":"از طریق هوک‌های خود Claude Code. Tower کنار تنظیم مسیردهی خودش در settings.json چند هوک HTTP فقط برای مشاهده اضافه می‌کند، به هوک‌های شما دست نمی‌زند و در هر خروج هوک‌های خودش را برمی‌دارد. این هوک‌ها همیشه یک 200 خالی جواب می‌گیرند: Tower هرگز جلوی چیزی را نمی‌گیرد، به جای ایجنت تصمیم نمی‌گیرد و چیزی تایپ نمی‌کند."}},
+    {"@type":"Question","name":"بیش از یک حساب Claude دارم. Tower همه را می‌بیند؟","acceptedAnswer":{"@type":"Answer","text":"بله. هر پوشهٔ تنظیمات Claude Code یک حساب است: ~/.claude، و هر پوشه‌ای که با CLAUDE_CONFIG_DIR اجرا می‌کنید، مثلاً با aliasی مثل cw. Tower آن‌ها را در aliasهای شل، پوشه‌های تنظیمات و sessionهای در حال اجرا پیدا می‌کند، نام هر کدام را از ورودش می‌گیرد و سقف‌های پلن و ایجنت‌های همهٔ حساب‌ها را کنار هم نشان می‌دهد. همه‌شان یکسان محافظت و دیده می‌شوند. برای تغییر یک نام روی آن دوبار کلیک کنید، یا از Settings یک حساب تازه اضافه کنید و واردش شوید."}},
+    {"@type":"Question","name":"می‌توانم گارد را بدون خروج از Tower خاموش کنم؟","acceptedAnswer":{"@type":"Answer","text":"بله. کلید اصلی را خاموش کنید. Tower می‌گوید همین حالا چند ایجنت در حال کارند و یک بار دیگر می‌پرسد، بعد گارد خاموش می‌ماند و مصرف پلن‌تان همچنان دیده می‌شود. روشن کردن دوباره‌اش یک ضربه است."}},
     {"@type":"Question","name":"اگر Tower بسته شود یا از کار بیفتد چه می‌شود؟","acceptedAnswer":{"@type":"Answer","text":"هنگام خروج، اول پراکسی از settings.json برداشته می‌شود تا sessionهای جدید Claude مستقیم وصل شوند. چت‌هایی که از قبل باز بوده‌اند قطع نمی‌شوند: Tower تا وقتی بسته شوند راهشان را باز نگه می‌دارد، فقط دیگر گاردی در کار نیست. دفعهٔ بعد هم همان پورت را پس می‌گیرد. خاموش کردن گارد یا خروج، دو بار تأیید می‌شود."}},
     {"@type":"Question","name":"Tower رایگان است؟ روی Linux و Windows اجرا می‌شود؟","acceptedAnswer":{"@type":"Answer","text":"Tower رایگان و متن‌باز است. روی macOS 14 یا جدیدتر (Apple Silicon) یک اپ نوار منو، یک داشبورد بومی و یک داشبورد ترمینال است. Linux و Windows نسخه‌های کامیونیتی هستند. روی Ubuntu 22.04 تا 26.04 و Debian، یک بستهٔ deb شامل daemon، داشبورد ترمینال و یک رادار در نوار بالاست و در هر نسخه داخل CI نصب و اجرا می‌شود. روی Windows 10/11، daemon و داشبورد ترمینال یک پیش‌نمایش‌اند: نوشته و بازبینی شده‌اند، اما هنوز روی یک کامپیوتر واقعی Windows اجرا نشده‌اند."}}
   ]
@@ -85,7 +89,7 @@
 
 <nav class="nav glass" aria-label="Tower">
   <a class="brand" href="#top"><span class="mk" data-mark-nav></span>Tower</a>
-  <span class="links"><a href="#glance">وضعیت</a><a href="#how">چطور کار می‌کند</a><a href="#agents">ایجنت‌ها</a><a href="#guard">گارد</a><a href="#everywhere">سیستم‌عامل‌ها</a></span>
+  <span class="links"><a href="#glance">وضعیت</a><a href="#how">چطور کار می‌کند</a><a href="#agents">ایجنت‌ها</a><a href="#accounts">حساب‌ها</a><a href="#guard">گارد</a><a href="#everywhere">سیستم‌عامل‌ها</a></span>
   <a class="lang" href="../" hreflang="en" lang="en">English</a>
   <a class="gh" href="https://github.com/ghhrmnzdh/tower" aria-label="سورس در GitHub" data-sf="github"></a>
   <a class="btn" href="#install">نصب</a>
@@ -221,6 +225,56 @@
   </div>
 </section>
 
+<!-- ═════════════ حساب‌ها ═════════════ -->
+<section id="accounts">
+  <div class="wrap">
+    <div class="head c"><span class="kicker rv"><i data-sf="people"></i>حساب‌ها</span>
+      <h2 class="rv d1">همهٔ حساب‌ها.<br><span class="dim">یک برج.</span></h2>
+      <p class="lede rv d2">یک پلن Max برای خودتان و یک پلن Team سر کار؟ Tower همهٔ حساب‌های Claude شما را پیدا می‌کند و سقف‌هایشان را بالای صفحه کنار هم می‌گذارد، هر کدام با ایجنت‌های خودش زیرش. همه‌شان یکسان محافظت و دیده می‌شوند. چیزی برای راه‌اندازی نیست.</p></div>
+    <div class="card ac rv d2" id="accts">
+      <div class="ac-l">
+        <div class="ac-pv" dir="ltr" lang="en">
+          <div class="ac-top"><span class="rd" data-radar="clear" data-still></span><span class="col"><b>Protected</b><span>Fenced to Canada · 2 accounts guarded</span></span><span class="ac-add"><i data-sf="plus"></i>Add account</span></div>
+          <div class="ac-row">
+            <article class="ac-card" data-slot="0">
+              <div class="ac-id"><span class="ac-av">P</span><div class="ac-who"><div class="ac-l1"><b class="ac-nm" data-name="Personal" title="Double-click to rename">Personal</b><span class="ac-plan">Max 20×</span></div><span class="ac-em">you@example.com</span></div><kbd class="ac-al" title="alias c">c</kbd></div>
+              <div class="ac-lim"><div class="ac-ring"><svg viewBox="0 0 58 58"><circle class="tr" cx="29" cy="29" r="23"/><circle class="arc" cx="29" cy="29" r="23" transform="rotate(-90 29 29)" style="--off:95.38"/></svg><span class="n">34<small>%</small></span></div>
+                <div class="ac-col"><div class="ac-k"><span>Session</span><em>resets in 2h 14m</em></div><div class="ac-k"><span>Week</span><b>47%</b></div><div class="ac-bar" style="--p:47"><i></i></div><em class="ac-rs">resets in 2d 4h</em></div></div>
+              <div class="ac-ags"><div class="ac-agh">Agents<span>2 working · <span class="nyc">1 needs you</span></span></div>
+                <div class="ac-ag ny" style="--i:0"><i class="ny-i" data-sf="qbubble"></i><span class="nm">ios-app</span><span class="tm">asked you</span></div>
+                <div class="ac-ag" style="--i:1"><span class="gl" data-mark="opus" data-still></span><span class="nm">data-pipeline</span><span class="tm">38m</span></div>
+                <div class="ac-ag" style="--i:2"><span class="gl" data-mark="sonnet" data-still></span><span class="nm">infra</span><span class="tm">8m</span></div></div>
+            </article>
+            <article class="ac-card" data-slot="1">
+              <div class="ac-id"><span class="ac-av">W</span><div class="ac-who"><div class="ac-l1"><b class="ac-nm" data-name="Work" title="Double-click to rename">Work</b><span class="ac-plan">Team</span></div><span class="ac-em">you@company.example</span></div><kbd class="ac-al" title="alias cw">cw</kbd></div>
+              <div class="ac-lim"><div class="ac-ring"><svg viewBox="0 0 58 58"><circle class="tr" cx="29" cy="29" r="23"/><circle class="arc" cx="29" cy="29" r="23" transform="rotate(-90 29 29)" style="--off:118.50"/></svg><span class="n">18<small>%</small></span></div>
+                <div class="ac-col"><div class="ac-k"><span>Session</span><em>resets in 4h 02m</em></div><div class="ac-k"><span>Week</span><b>41%</b></div><div class="ac-bar" style="--p:41"><i></i></div><em class="ac-rs">resets in 5d 1h</em></div></div>
+              <div class="ac-ags"><div class="ac-agh">Agents<span>2 working</span></div>
+                <div class="ac-ag" style="--i:1"><span class="gl" data-mark="fable" data-still></span><span class="nm">ledger-api</span><span class="tm">24m</span></div>
+                <div class="ac-ag" style="--i:2"><span class="gl" data-mark="opus" data-still></span><span class="nm">checkout-web</span><span class="tm">21m</span></div></div>
+            </article>
+          </div>
+        </div>
+        <p class="small">روی یک نام دوبار کلیک کنید تا عوضش کنید. امتحانش کنید.</p>
+      </div>
+      <div class="appl">
+        <div><i data-sf="gauge"></i><div><b>هر پلن، سقف‌های خودش</b><span>حلقهٔ session و نوار هفتگی از <code>/usage</code> خودِ هر حساب، با زمان ریست‌شان. چه گارد روشن باشد، چه خاموش.</span></div></div>
+        <div><i data-sf="radio"></i><div><b>هر ایجنت، زیر حساب خودش</b><span>چتی که با <code>cw</code> شروع شده زیر Work می‌نشیند، با شمارش آنچه در حال کار است و آنچه منتظر شماست.</span></div></div>
+        <div><i data-sf="shieldline"></i><div><b>همهٔ حساب‌ها، پشت گارد</b><span>مسیردهی و هوک‌ها همهٔ پوشه‌های تنظیماتی را که Tower می‌شناسد پوشش می‌دهند. هیچ‌کدام بی‌گارد نمی‌ماند و توکن هیچ‌کدام خوانده نمی‌شود.</span></div></div>
+      </div>
+    </div>
+    <div class="ac-how">
+      <div class="card ac-st rv"><span class="ac-n">۱</span><b>aliasهایتان را نگه دارید</b><p><code>c</code>، <code>cw</code>، یا هر چه امروز تایپ می‌کنید. Tower در شیوهٔ اجرای Claude هیچ چیزی را عوض نمی‌کند.</p></div>
+      <div class="card ac-st rv d1"><span class="ac-n">۲</span><b>Tower هر حساب را پیدا می‌کند</b><p>در aliasهای شل، پوشه‌های تنظیمات Claude و sessionهایی که همین حالا در حال اجرایند. نام هر کدام از ورودش می‌آید.</p></div>
+      <div class="card ac-st rv d2"><span class="ac-n">۳</span><b>نامشان را بگذارید</b><p>روی یک نام دوبار کلیک کنید تا مال خودتان شود. حساب تازه در Settings دو کلیک است: Add و بعد Sign in.</p></div>
+    </div>
+    <div class="ac-code rv d3">
+      <div class="cmd glass" data-copy="alias cw='CLAUDE_CONFIG_DIR=~/.claude-work claude'"><span class="p">~/.zshrc</span><code>alias cw='CLAUDE_CONFIG_DIR=<wbr>~/.claude-work claude'</code><button class="cp" type="button" aria-label="کپی alias"><span class="cc" data-sf="copy"></span><span class="ok" data-sf="check"></span><span>کپی</span></button></div>
+      <p class="small">خطی مثل این دارید؟ Tower خودش آن را می‌خواند. راه‌اندازی همین است.</p>
+    </div>
+  </div>
+</section>
+
 <!-- ═════════════ مال خودتان ═════════════ -->
 <section id="yours">
   <div class="wrap">
@@ -261,7 +315,7 @@
       <div class="card rv"><i data-sf="hold"></i><b>503، هرگز 403</b><p>Claude Code یک <code>503</code> را در چرخندهٔ خودش دوباره امتحان می‌کند و نوبت ادامه پیدا می‌کند. <code>403</code> نوبت را تمام می‌کرد، پس Tower هیچ‌وقت آن را نمی‌فرستد.</p></div>
       <div class="card rv d1"><i data-sf="lock"></i><b>هرگز رمزگشایی نمی‌کند</b><p>پراکسی HTTPS را با <code>CONNECT</code> تونل می‌کند. نام میزبان را می‌بیند، نه آنچه می‌فرستید.</p></div>
       <div class="card rv d2"><i data-sf="plug"></i><b>پورتی که جابه‌جا نمی‌شود</b><p>هر بار همان پورت، تا چتی که دیروز شروع کرده‌اید بعد از ری‌استارت هم سر جایش باشد. بعد از خروج هم چت‌های باز قطع نمی‌شوند؛ Tower راهشان را باز نگه می‌دارد.</p></div>
-      <div class="card rv d3"><i data-sf="two"></i><b>خاموش کردن، دو بار بله</b><p>خاموش کردن گارد یا خروج اول می‌گوید همین حالا چند ایجنت در حال کارند، بعد دوباره می‌پرسد. روشن کردنش یک ضربه است.</p></div>
+      <div class="card rv d3"><i data-sf="two"></i><b>خاموش کردن، دو بار بله</b><p>خاموش کردن گارد یا خروج اول می‌گوید همین حالا چند ایجنت در حال کارند، بعد دوباره می‌پرسد. بعد از آن خاموش، خاموش می‌ماند، مستقیم از کلید اصلی. روشن کردنش یک ضربه است.</p></div>
     </div>
   </div>
 </section>
@@ -290,7 +344,7 @@
     <div class="head"><span class="kicker rv"><i data-sf="gauge"></i>مصرف</span>
       <h2 class="rv d1">عدد واقعی. <span class="dim">و مکی که بیدار می‌ماند.</span></h2></div>
     <div class="bento">
-      <div class="card c7 rv"><h3>سقف‌های پلن شما، واقعی</h3><p>از <code>/usage</code> خود Claude Code خوانده می‌شود، فقط وقتی گارد اجازهٔ عبور می‌دهد. ورود با Claude است؛ Tower هیچ توکنی نمی‌خواند. کنارش، یک برآورد محلی با قیمت‌های API که همین‌طور هم برچسب خورده.</p>
+      <div class="card c7 rv"><h3>سقف‌های پلن شما، واقعی</h3><p>از <code>/usage</code> خود Claude Code خوانده می‌شود، برای همهٔ حساب‌هایتان، وقتی گارد اجازهٔ عبور می‌دهد یا خاموش است: هرگز وقتی Claude نگه داشته شده. ورود با Claude است؛ Tower هیچ توکنی نمی‌خواند. کنارش، یک برآورد محلی با قیمت‌های API که همین‌طور هم برچسب خورده.</p>
         <div class="bigrings" id="bigRings"></div>
         <div class="est"><span>امروز <b>$44</b></span><span>این هفته <b>$265</b></span><span>در مسیرِ <b>~$301</b></span><span>برآورد محلی · قیمت‌های API</span></div></div>
       <div class="card c5 rv d1"><h3>بیدار، با درِ بسته</h3><p>تا وقتی ایجنت‌ها کار می‌کنند مک را بیدار نگه دارید، حتی وقتی درش بسته است. بدون رمز. وقتی کار تمام شد، رهایش می‌کند.</p>
@@ -448,7 +502,7 @@
     <div class="hon">
       <div class="card rv"><i data-sf="shieldline"></i><b>در تردید، بسته</b><p>یک درخواست Claude فقط وقتی رد می‌شود که داخل کشورتان و روی مسیری قابل‌استفاده تأیید شده باشید. نامطمئن، کش‌شده یا آفلاین یعنی نگه‌داشته. هیچ راه دررویی برای عبور وجود ندارد.</p></div>
       <div class="card rv d1"><i data-sf="hold"></i><b>در انتظار، هرگز شکست‌خورده</b><p>نگه داشتن با <code>503</code> و <code>Retry-After</code> جواب می‌دهد، هرگز با <code>403</code>؛ پس Claude در چرخندهٔ خودش منتظر می‌ماند و همان نوبت ادامه پیدا می‌کند.</p></div>
-      <div class="card rv d2"><i data-sf="two"></i><b>خاموش کردن، دو بار بله</b><p>خاموش کردن گارد یا خروج به شما می‌گوید همین حالا چند ایجنت در حال کارند و بعد دوباره می‌پرسد. روشن کردنش یک ضربه است.</p></div>
+      <div class="card rv d2"><i data-sf="two"></i><b>خاموش کردن، دو بار بله</b><p>خاموش کردن گارد یا خروج به شما می‌گوید همین حالا چند ایجنت در حال کارند و بعد دوباره می‌پرسد. لازم نیست از Tower خارج شوید: کلید اصلی خاموشش می‌کند و مصرف همچنان دیده می‌شود. روشن کردنش یک ضربه است.</p></div>
       <div class="card rv"><i data-sf="key"></i><b>توکن شما مال خودتان</b><p>مصرف از <code>/usage</code> خود Claude می‌آید. پراکسی نام میزبان را می‌بیند و آنچه می‌فرستید را هرگز رمزگشایی نمی‌کند.</p></div>
       <div class="card rv d1"><i data-sf="eye"></i><b>مشاهده، هرگز هدایت</b><p>وضعیت از هوک‌های خود Claude Code می‌آید. Tower به همهٔ آن‌ها یک 200 خالی جواب می‌دهد و هرگز در یک session تایپ نمی‌کند.</p></div>
       <div class="card rv d2"><i data-sf="hush"></i><b>بدون درخواست مجوز</b><p>هرگز داخل Photos، Documents، Desktop یا Downloads را نمی‌خواند و رمز نمی‌خواهد، حتی برای بیدار نگه داشتن با درِ بسته.</p></div>
@@ -500,6 +554,8 @@
       <details><summary>آیا Tower توکن Anthropic یا ترافیک من را می‌خواند؟</summary><p>نه. مصرف پلن از دستور خود Claude Code یعنی claude -p /usage خوانده می‌شود؛ ورود را خود Claude انجام می‌دهد و Tower هیچ توکنی را نمی‌خواند. پراکسی ترافیک HTTPS را با CONNECT تونل می‌کند: فقط نام میزبان‌ها را می‌بیند و آنچه می‌فرستید را هرگز رمزگشایی نمی‌کند.</p></details>
       <details><summary>Tower چطور Claude Code را در یک کشور نگه می‌دارد؟</summary><p>یک پراکسی محلی کوچک اجرا می‌کند و Claude Code را از طریق بخش env در ~/.claude/settings.json به آن وصل می‌کند، هرگز از طریق shell شما. یک درخواست Claude فقط وقتی رد می‌شود که تأیید شده باشد داخل کشورتان هستید و مسیری قابل‌استفاده تا Anthropic دارید. در غیر این صورت چند لحظه نگه داشته می‌شود و با 503 و Retry-After جواب می‌گیرد؛ پس Claude در چرخندهٔ تلاش دوبارهٔ خودش منتظر می‌ماند و خودش ادامه می‌دهد.</p></details>
       <details><summary>Tower از کجا می‌داند هر ایجنت چه می‌کند؟</summary><p>از طریق هوک‌های خود Claude Code. Tower کنار تنظیم مسیردهی خودش در settings.json چند هوک HTTP فقط برای مشاهده اضافه می‌کند، به هوک‌های شما دست نمی‌زند و در هر خروج هوک‌های خودش را برمی‌دارد. این هوک‌ها همیشه یک 200 خالی جواب می‌گیرند: Tower هرگز جلوی چیزی را نمی‌گیرد، به جای ایجنت تصمیم نمی‌گیرد و چیزی تایپ نمی‌کند.</p></details>
+      <details><summary>بیش از یک حساب Claude دارم. Tower همه را می‌بیند؟</summary><p>بله. هر پوشهٔ تنظیمات Claude Code یک حساب است: ~/.claude، و هر پوشه‌ای که با CLAUDE_CONFIG_DIR اجرا می‌کنید، مثلاً با aliasی مثل cw. Tower آن‌ها را در aliasهای شل، پوشه‌های تنظیمات و sessionهای در حال اجرا پیدا می‌کند، نام هر کدام را از ورودش می‌گیرد و سقف‌های پلن و ایجنت‌های همهٔ حساب‌ها را کنار هم نشان می‌دهد. همه‌شان یکسان محافظت و دیده می‌شوند. برای تغییر یک نام روی آن دوبار کلیک کنید، یا از Settings یک حساب تازه اضافه کنید و واردش شوید.</p></details>
+      <details><summary>می‌توانم گارد را بدون خروج از Tower خاموش کنم؟</summary><p>بله. کلید اصلی را خاموش کنید. Tower می‌گوید همین حالا چند ایجنت در حال کارند و یک بار دیگر می‌پرسد، بعد گارد خاموش می‌ماند و مصرف پلن‌تان همچنان دیده می‌شود. روشن کردن دوباره‌اش یک ضربه است.</p></details>
       <details><summary>اگر Tower بسته شود یا از کار بیفتد چه می‌شود؟</summary><p>هنگام خروج، اول پراکسی از settings.json برداشته می‌شود تا sessionهای جدید Claude مستقیم وصل شوند. چت‌هایی که از قبل باز بوده‌اند قطع نمی‌شوند: Tower تا وقتی بسته شوند راهشان را باز نگه می‌دارد، فقط دیگر گاردی در کار نیست. دفعهٔ بعد هم همان پورت را پس می‌گیرد. خاموش کردن گارد یا خروج، دو بار تأیید می‌شود.</p></details>
       <details><summary>Tower رایگان است؟ روی Linux و Windows اجرا می‌شود؟</summary><p>Tower رایگان و متن‌باز است. روی macOS 14 یا جدیدتر (Apple Silicon) یک اپ نوار منو، یک داشبورد بومی و یک داشبورد ترمینال است. Linux و Windows نسخه‌های کامیونیتی هستند. روی Ubuntu 22.04 تا 26.04 و Debian، یک بستهٔ deb شامل daemon، داشبورد ترمینال و یک رادار در نوار بالاست و در هر نسخه داخل CI نصب و اجرا می‌شود. روی Windows 10/11، daemon و داشبورد ترمینال یک پیش‌نمایش‌اند: نوشته و بازبینی شده‌اند، اما هنوز روی یک کامپیوتر واقعی Windows اجرا نشده‌اند.</p></details>
     </div>

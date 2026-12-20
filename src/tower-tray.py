@@ -447,17 +447,21 @@ def _live(x):
                 and x.get("status") != "gone")
 
 
-def working_now(s):
+def working_now(s, claude_only=False):
     """Agents at work right now — the daemon's own summary count (working +
     awaiting an approval), re-derived only for a daemon that lacks it. This is
     the number every danger warning quotes: they would send unguarded
     requests the moment the guard goes."""
     summary = (((s or {}).get("agents") or {}).get("summary")) or {}
-    n = summary.get("working") if isinstance(summary, dict) else None
-    if isinstance(n, int):
-        return n
+    # A danger warning quotes Claude agents only (Codex rows excluded) — the
+    # daemon's `working_claude`, when it sends one.
+    for key in (("working_claude", "working") if claude_only else ("working",)):
+        n = summary.get(key) if isinstance(summary, dict) else None
+        if isinstance(n, int):
+            return n
     return sum(1 for x in sessions(s)
-               if x.get("status") in ("working", "pending_tool") and _live(x))
+               if x.get("status") in ("working", "pending_tool") and _live(x)
+               and not (claude_only and x.get("agent") == "codex"))
 
 
 def proxy_pinned_count(s):
@@ -486,17 +490,28 @@ def pinned_clause(n):
             f"Tower.")
 
 
-def usage_gate(s):
+def guard_holding_claude(s):
+    """Is the guard *actually* holding Claude back? Only while routed and
+    enforcing — once the guard is switched off, Claude goes direct and usage
+    shows again (the TUI's guard_holding_claude, word for word)."""
+    g = (s or {}).get("guard") or {}
+    return (g.get("claude_allowed") is False
+            and ((s or {}).get("routing") or {}).get("installed") is True
+            and g.get("enforce") is not False)
+
+
+def usage_gate(s, plan=None):
     """When the guard isn't passing Claude, `/usage` is withheld — running it
     would itself be the off-country or unstable request. Returns the honest
     (headline, one-line reason) saying whether it waits on the connection or
     the location — from the daemon's plan.gate_reason, else guard.net_ok —
-    or None when usage should render normally. Never stale numbers."""
-    plan = (s or {}).get("plan") or {}
+    or None when usage should render normally. Never stale numbers. `plan`
+    is one account's plan (default: the top-level one)."""
+    plan = ((s or {}).get("plan") or {}) if plan is None else plan
     if plan.get("disabled"):
         return None
     g = (s or {}).get("guard") or {}
-    if not (plan.get("gated") or g.get("claude_allowed") is False):
+    if not (plan.get("gated") is True or guard_holding_claude(s)):
         return None
     target = cname(g.get("target_cc")) if g.get("target_cc") else "your country"
     if plan.get("gate_reason") == "net" or g.get("net_ok") is False:
@@ -506,6 +521,93 @@ def usage_gate(s):
     return ("Usage paused — location not confirmed",
             f"You appear to be outside {target} (check your VPN); usage "
             f"returns once your location is confirmed.")
+
+
+def accounts_list(s):
+    """The Claude accounts the daemon lists (docs/ACCOUNTS.md), slot order."""
+    a = (s or {}).get("accounts")
+    if not isinstance(a, dict):
+        return []
+    return [x for x in (a.get("list") or [])
+            if isinstance(x, dict) and x.get("id") and not x.get("hidden")]
+
+
+def accounts_multi(s):
+    a = (s or {}).get("accounts")
+    return bool(isinstance(a, dict) and a.get("multi")) and len(accounts_list(s)) > 1
+
+
+def account_name(a):
+    return str(a.get("name") or os.path.basename(str(a.get("dir") or ""))
+               or "Account")
+
+
+def account_plan(s, a):
+    p = a.get("plan")
+    if isinstance(p, dict):
+        return p
+    return ((s or {}).get("plan") or {}) if a.get("primary") else {}
+
+
+def account_launch(a):
+    """What starts Claude on this account: the alias, else the full command."""
+    return str(a.get("alias") or a.get("launch") or "claude")
+
+
+def account_login_command(a):
+    return f"{a.get('launch') or 'claude'} auth login"
+
+
+def account_line(s, a):
+    """One menu row: "Work (cw) · Team — session 20% · week 85%", saying
+    honestly when it is signed out, paused by the guard, off or fetching."""
+    head = account_name(a)
+    if a.get("alias"):
+        head += f" ({a['alias']})"
+    if a.get("plan_label"):
+        head += f" · {a['plan_label']}"
+    if a.get("signed_in") is False:
+        return head + " — not signed in"
+    plan = account_plan(s, a)
+    gate = usage_gate(s, plan)
+    if gate:
+        why = "connection" if "connection" in gate[0] else "location"
+        return head + f" — usage paused ({why})"
+    if plan.get("disabled"):
+        return head + " — live limits off"
+    if not plan.get("ok"):
+        if a.get("signed_in") is None and not plan.get("error"):
+            return head + " — checking sign-in…"
+        return head + (" — usage unavailable" if plan.get("error")
+                       else " — fetching usage…")
+    parts = []
+    for key, word in (("session", "session"), ("week", "week")):
+        node = plan.get(key)
+        if isinstance(node, dict) and isinstance(node.get("pct"), (int, float)):
+            parts.append(f"{word} {int(node['pct'])}%")
+    return head + (" — " + " · ".join(parts) if parts else "")
+
+
+def account_agents_text(a):
+    own = a.get("agents") if isinstance(a.get("agents"), dict) else {}
+    bits = []
+    if own.get("working"):
+        bits.append(f"{own['working']} at work")
+    if own.get("needs"):
+        bits.append(f"{own['needs']} need{'s' if own['needs'] == 1 else ''} you")
+    return " · ".join(bits)
+
+
+def account_tag(s, sess):
+    """"[cw] " before an agent row's name while several accounts show; none
+    for a Codex row (it belongs to no Claude account)."""
+    if not accounts_multi(s) or sess.get("agent") == "codex":
+        return ""
+    a = next((x for x in accounts_list(s) if x.get("id") == sess.get("account")),
+             None)
+    if a is None:
+        return ""
+    return f"[{a.get('alias') or account_name(a)[:1].upper()}] "
 
 
 # --------------------------------------------------------------------------- #
@@ -579,6 +681,8 @@ def _model_short(model):
 
 
 def model_label(sess):
+    if sess.get("agent") == "codex":     # not a Claude id: show it as given
+        return f"Codex · {sess.get('model') or 'unknown'}"
     fam = sess.get("model_family") or ""
     return fam.capitalize() if fam else (sess.get("model") or "")
 
@@ -1832,6 +1936,20 @@ class TowerTray:
         self.agents_item.set_submenu(self.agents_menu)
         menu.append(self.agents_item)
 
+        # Claude accounts (docs/ACCOUNTS.md): one row per account while there
+        # are several, each with Rename… / Sign in / Copy launch command; and
+        # "Add a Claude account…" for anyone whose daemon knows accounts. All
+        # of it stays hidden (no_show_all) until the state says so.
+        self.acct_sep = Gtk.SeparatorMenuItem()
+        self.acct_sep.set_no_show_all(True)
+        menu.append(self.acct_sep)
+        self.acct_items = []
+        self.acct_sig = None
+        self.add_acct_item = Gtk.MenuItem(label="Add a Claude account…")
+        self.add_acct_item.connect("activate", lambda _i: self.add_account())
+        self.add_acct_item.set_no_show_all(True)
+        menu.append(self.add_acct_item)
+
         menu.append(Gtk.SeparatorMenuItem())
 
         term = Gtk.MenuItem(label="Terminal dashboard")
@@ -1968,7 +2086,7 @@ class TowerTray:
 
     def _clauses(self, pinned, always=False):
         s = self.state or {}
-        parts = [working_clause(working_now(s))]
+        parts = [working_clause(working_now(s, claude_only=True))]
         if pinned:
             parts.append(pinned_clause(proxy_pinned_count(s)))
         parts = [p for p in parts if p]
@@ -2083,6 +2201,7 @@ class TowerTray:
         self._syncing = False
 
         self._sync_agents_menu(av)
+        self._sync_accounts_menu(s)
         self._sync_badge(av)
         if self.panel.get_visible():
             # An open panel counts as looking: a "done" popup while you are
@@ -2120,7 +2239,8 @@ class TowerTray:
         _set_label(self.agents_item, label)
         self.agents_item.set_sensitive(bool(rows))
         sig = tuple((k, r[0], r[1].get("session_id"), r[1].get("activity"),
-                     r[1].get("result"), bool(r[1].get("focusable")))
+                     r[1].get("result"), bool(r[1].get("focusable")),
+                     account_tag(self.state, r[1]))
                     for k, r in rows)
         if sig == self.agent_sig:
             return
@@ -2135,7 +2255,8 @@ class TowerTray:
                 what = phrase + (f" — {detail}" if detail else "")
             else:
                 what = detail
-            it = Gtk.MenuItem(label=_clip(f"{agent_name(sess)} — {what}", 80))
+            it = Gtk.MenuItem(label=_clip(
+                f"{account_tag(self.state, sess)}{agent_name(sess)} — {what}", 80))
             sid = sess.get("session_id")
             # A row only does something when there is a terminal to show
             # (tmux on Linux); otherwise it is information, not a button.
@@ -2146,6 +2267,176 @@ class TowerTray:
                 it.set_sensitive(False)
             self.agents_menu.append(it)
         self.agents_menu.show_all()
+
+    # ---- accounts -------------------------------------------------------- #
+    def _sync_accounts_menu(self, s):
+        """Rebuilt only when what it says changes (the heartbeat is 1 Hz and
+        every menu change is D-Bus traffic to the shell)."""
+        multi = accounts_multi(s)
+        accts = accounts_list(s) if multi else []
+        known = isinstance((s or {}).get("accounts"), dict)
+        sig = (multi, known, tuple(
+            (a.get("id"), account_line(s, a), account_agents_text(a),
+             a.get("signed_in"), a.get("alias"), a.get("launch"))
+            for a in accts))
+        if sig == self.acct_sig:
+            return
+        self.acct_sig = sig
+        for it in self.acct_items:
+            self.menu.remove(it)
+        self.acct_items = []
+        pos = self.menu.get_children().index(self.acct_sep) + 1
+        for a in accts:
+            text = account_line(s, a)
+            ag = account_agents_text(a)
+            it = Gtk.MenuItem(label=_clip(text + (f"  ·  {ag}" if ag else ""), 90))
+            sub = Gtk.Menu()
+            for label, fn in (
+                    ("Rename…", self.rename_account),
+                    ("Sign in again…" if a.get("signed_in") else "Sign in…",
+                     self.login_account),
+                    ("Copy launch command", self.copy_launch)):
+                si = Gtk.MenuItem(label=label)
+                si.connect("activate", lambda _i, f=fn, acct=dict(a): f(acct))
+                sub.append(si)
+            sub.show_all()
+            it.set_submenu(sub)
+            it.show()
+            self.menu.insert(it, pos)
+            pos += 1
+            self.acct_items.append(it)
+        self.acct_sep.set_visible(known)
+        self.add_acct_item.set_visible(known)
+
+    def _clipboard(self, text):
+        cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        cb.set_text(text, -1)
+        cb.store()
+
+    def copy_launch(self, a):
+        self._clipboard(a.get("launch") or account_launch(a))
+
+    def _await_reply(self, rid, done, timeout=4.0):
+        """Poll cmd/<rid>.done (the daemon's answer) on the main loop — never
+        blocking it — then call done(reply or None)."""
+        path = os.path.join(CMD_DIR, f"{rid}.done")
+        end = time.monotonic() + timeout
+
+        def poll():
+            try:
+                with open(path) as f:
+                    res = json.load(f)
+            except (OSError, ValueError):
+                if time.monotonic() < end:
+                    return True
+                done(None)
+                return False
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            done(res if isinstance(res, dict) else {})
+            return False
+        GLib.timeout_add(120, poll)
+
+    def _send_await(self, cmd, rid, done, timeout=4.0):
+        try:
+            os.remove(os.path.join(CMD_DIR, f"{rid}.done"))   # not this answer
+        except OSError:
+            pass
+        send(cmd)
+        self._await_reply(rid, done, timeout)
+
+    def _ask_text(self, title, body, initial=""):
+        """A small dialog with one text field. -> the text, or None."""
+        dlg = Gtk.Dialog(title=title, modal=True,
+                         transient_for=self.panel if self.panel.get_visible() else None)
+        dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dlg.add_button("Save", Gtk.ResponseType.OK)
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        box = dlg.get_content_area()
+        box.set_spacing(8)
+        box.get_style_context().add_class("tower-pad")
+        box.pack_start(_label(body, "tower-sub", wrap=True), False, False, 0)
+        entry = Gtk.Entry()
+        entry.set_text(initial)
+        entry.set_activates_default(True)
+        box.pack_start(entry, False, False, 0)
+        dlg.set_keep_above(True)
+        dlg.show_all()
+        resp = dlg.run()
+        text = entry.get_text().strip()
+        dlg.destroy()
+        return text if resp == Gtk.ResponseType.OK else None
+
+    def _show_copyable(self, title, body, line):
+        """Words, plus one line to take away with a Copy button."""
+        dlg = Gtk.MessageDialog(
+            transient_for=self.panel if self.panel.get_visible() else None,
+            modal=True, message_type=Gtk.MessageType.INFO,
+            buttons=Gtk.ButtonsType.NONE, text=title)
+        dlg.format_secondary_text(body + "\n\n" + line)
+        dlg.add_button("Copy", Gtk.ResponseType.APPLY)
+        dlg.add_button("Close", Gtk.ResponseType.CLOSE)
+        dlg.set_default_response(Gtk.ResponseType.APPLY)
+        dlg.set_keep_above(True)
+        if dlg.run() == Gtk.ResponseType.APPLY:
+            self._clipboard(line)
+        dlg.destroy()
+
+    def rename_account(self, a):
+        name = self._ask_text(
+            "Rename account",
+            f"A name for {a.get('dir') or 'this account'}. Leave it empty to "
+            f"go back to the name Tower found.", account_name(a))
+        if name is not None:
+            send({"cmd": "account_rename", "id": a.get("id"), "name": name})
+
+    def login_account(self, a):
+        """Claude's own `auth login`, in a terminal the daemon opens; where it can't
+        (most Linux desktops), the command to run — copyable."""
+        def done(res):
+            if res and res.get("ok"):
+                return
+            self._show_copyable(
+                f"Sign in to {account_name(a)}",
+                "Run this in any terminal; Tower picks the account up on its own:",
+                (res or {}).get("command") or account_login_command(a))
+        self._send_await({"cmd": "account_login", "id": a.get("id")},
+                         a.get("id"), done)
+
+    def add_account(self):
+        name = self._ask_text(
+            "Add a Claude account",
+            "Another Claude subscription gets its own config dir — its own "
+            "login, limits and agents — and Tower guards it like the first. "
+            "What should it be called? (e.g. Work, Client)")
+        if not name:
+            return
+        rid = uuid.uuid4().hex
+
+        def done(res):
+            if not res:
+                self.message("Add a Claude account",
+                             "Tower didn't answer in time — it may still be "
+                             "adding it; it shows up in this menu once it's there.")
+            elif res.get("ok") is False or res.get("error"):
+                self.message("Couldn't add the account",
+                             str(res.get("error") or "unknown error"))
+            elif res.get("alias_line"):
+                self._show_copyable(
+                    f"“{name}” is ready",
+                    f"It lives in {res.get('dir') or 'its own config dir'}. Add "
+                    "this line to your shell rc (~/.bashrc or ~/.zshrc), open a "
+                    "new terminal, then use Sign in… on it in this menu:",
+                    res["alias_line"])
+            else:
+                self._show_copyable(
+                    f"“{name}” is ready",
+                    "Launch it with this command, then use Sign in… in this menu:",
+                    res.get("launch") or "")
+        self._send_await({"cmd": "account_add", "name": name, "id": rid},
+                         rid, done, timeout=6.0)
 
     def _tick_frame(self):
         if not (self._icon_anim or self._panel_anim):

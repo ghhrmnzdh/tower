@@ -45,6 +45,7 @@ fat-fingering a key. Deliberate gestures work:
 | `q` | Quit the dashboard (the guard keeps running) |
 | `Q` | Stop the guard and restore a direct connection — double-confirmed |
 | Single keys | `r` route · `e` enforce · `a` scope · `c`/`p` country · `w` keep awake · `d` Desktop · `W` Claude on the web · `k` re-check · `u` (or `$`) usage view · `?` help (the footer hints the ones that fit) |
+| Account keys | `A` Claude accounts (rename · sign in · add) · `L` sign in the signed-out account · `f` narrow AGENTS to one account → the next → all (several accounts only) — see [Several Claude accounts](#several-claude-accounts) |
 | **Mouse click** | Act on what you clicked: in GUARD the `routed` / `enforced` / `Claude only` words toggle, the target country opens the picker, the Location row re-checks, the Awake row cycles keep-awake, the Desktop line relaunches it guarded; PLAN refreshes the real limits (its `≈ $` line opens the usage view); NETWORK runs a speed test; an agent row shows that agent's terminal; the footer opens the menu |
 | **Scroll wheel** | Moves the selection in the menu and country picker; scrolls the usage view |
 
@@ -68,6 +69,7 @@ own profile, why it's unavailable, that a Desktop relaunch quits it first):
 | Refresh usage now | Re-run `claude -p /usage` immediately |
 | Live plan limits | Turn the `/usage` fetch on/off |
 | Usage & cost details… | The usage view (same as `u`) |
+| Claude accounts — rename, sign in, add… | The accounts sheet (same as `A`); its value says `N signed out` when one is. Listed only when the daemon knows accounts |
 | Background processes… | See the daemon & keep-awake PIDs; **stop** them |
 | Stop guard & restore Claude, then quit | Removes routing and exits everything |
 | Quit dashboard | Exit; guard keeps running |
@@ -113,6 +115,53 @@ dense, terminal-native dashboard in the same language (see the size classes).
   goes to things that genuinely get richer (more agents and their details,
   full subagent trees, taller charts, the extra panels), and every column
   ends on the same row.
+
+## Several Claude accounts
+People with more than one Claude subscription run each from its own config dir
+(`claude` and, say, `cw` = `CLAUDE_CONFIG_DIR=~/.claude-work claude`). The
+daemon finds them on its own (docs/ACCOUNTS.md); the dashboard only shows what
+`state.accounts` says. While `accounts.multi` is absent or false the dashboard
+is **exactly** as it was — nothing below draws a cell.
+
+- **The ACCOUNTS strip** sits over the columns, full width, one line per
+  account in the daemon's (slot) order: a dot in the account's slot color (six
+  stable hues kept clear of amber / red / green — identity, never state), the
+  name in bold, the alias as a gray chip (` cw `), the plan label, then the
+  same grammar as PLAN — `Session  64% ━━━━╸────  resets in 47m   Week 88%`,
+  white → amber ≥ 60% → red ≥ 85% — and, right-aligned, its agents:
+  `1 working · 1 needs you` (amber). Every line drops detail at the same step
+  (the meter narrows then goes, `resets in` becomes `↻`, then the plan label,
+  then the chip), so the columns stay a table. On a very wide grid two
+  accounts share a row, but only while each half still keeps its meter.
+  Honest states, never stale numbers: `not signed in — press L to sign in`
+  (amber), `checking sign-in…` while the daemon doesn't know yet,
+  `usage paused — connection | location` when the guard is holding Claude,
+  `live limits off`, `fetching usage…`. Click a line → the accounts sheet on
+  that account.
+- **Short screens.** The strip takes its rows from the columns only while they
+  keep 14; below that it collapses to one line
+  (`╶─ ACCOUNTS  ● Personal 20%  ● Work 64%  ● Client signed out ──╴`), and
+  when even that row would cost AGENTS its rows (≤ 16 rows) it steps aside.
+  The tiny card shows one terse line per account (`● Work  64% · 88%`).
+- **Agent rows** gain a small account tag after the project — the alias (`cw`)
+  else the name's initial, in the slot color (text, so it survives
+  `NO_COLOR`). Codex rows have no account and no tag. The tag drops before the
+  activity does. Rows never move for it.
+- **`f`** narrows AGENTS to one account, then the next, then all again; the
+  panel title says so (`AGENTS  ● Work only`). Only AGENTS narrows: the header
+  chips, the needs-you count and every danger warning still count everyone.
+- **`A` — the accounts sheet**: every account with alias, plan and sign-in
+  (email) state, the selected one's folder / launch / org below. `Enter` or `n`
+  renames (a text field, prefilled; empty restores the derived name →
+  `account_rename`), `L` signs in (`account_login`: the daemon opens Claude's
+  own `claude auth login` in a terminal; where it can't, the command is shown
+  with `c` to copy), `f` shows only its agents, `+` adds an account: name it,
+  and the daemon creates `~/.claude-<name>`, routes and hooks it, and answers
+  with the shell line to add (`alias cc='CLAUDE_CONFIG_DIR=… claude'`) —
+  shown on its own row, `c` copies it (pbcopy / wl-copy / xclip), and the
+  mouse is released while it's up so the terminal's own selection works too.
+  Replies come back as `cmd/<id>.done`, awaited (≤ 5 s) only inside the sheet,
+  never on the tick.
 
 ## Layout — size classes
 Width picks the grid; height decides how much each panel holds. Within a
@@ -291,6 +340,12 @@ today / week (with the reset it runs from) / projected cost (`—` for the first
 day after a reset), per-model share, seven days of spend as a
 sparkline, and pace. While the guard isn't passing it shows the same honest
 gate message as PLAN.
+
+**"Paused" means the guard is holding Claude — nothing else.** Usage is gated
+only when the daemon says so (`plan.gated`) or the guard is *routed and
+enforcing* and not passing Claude. Turn routing (or enforcement) off and
+Claude goes direct — so the real limits show again, with no need to quit
+Tower to see them. Each account's plan follows the same rule.
 
 Every field is optional: an older daemon without `net` / `agents` / `apps` /
 `plan.windows` simply gets fewer panels or lines.

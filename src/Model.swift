@@ -47,10 +47,15 @@ struct GGuard: Decodable {
 struct GRouting: Decodable { var installed: Bool?; var intended: Bool? }
 /// Claude Desktop / Claude on the web — fenced per app through the guard.
 struct GApps: Decodable {
-    struct Desktop: Decodable { var installed: Bool?; var running: Bool?; var guarded: Bool?; var pid: Int? }
+    struct Desktop: Decodable {
+        var installed: Bool?; var running: Bool?; var guarded: Bool?; var pid: Int?
+        var fence: Bool?        // Codex only: the opt-in OpenAI-host fence is on
+    }
     struct Web: Decodable { var available: Bool?; var browser: String?; var running: Bool?; var guarded: Bool? }
     var desktop: Desktop?
     var web: Web?
+    /// The Codex desktop app (inside ChatGPT.app) — a launcher, like Desktop.
+    var codex: Desktop?
 }
 
 struct GKeepawake: Decodable {
@@ -270,6 +275,8 @@ struct GAgentSession: Decodable, Identifiable {
     var health: GHealth?
     var dismissed: Bool?
     var subagents: [GSubagent]?
+    var account: String?         // the Claude account (config dir) it runs under; nil for Codex
+    var agent: String?           // "claude" (hooks) | "codex" (CodexWatcher)
     var id: String { session_id ?? "\(pid ?? 0)" }
     /// Subagents worth a line under the row: the running ones first, then a
     /// just-finished one or two, capped so a fan-out can't swamp the list.
@@ -286,7 +293,11 @@ struct GAgentSession: Decodable, Identifiable {
     /// Full model name — version parsed from the id and the context-window tag
     /// appended when present: "Opus 4.8 · 1M", "Sonnet 5", "Haiku 4.5". Falls
     /// back to the bare tier name when there's no id/version.
+    var isCodex: Bool { agent == "codex" }
+
     var modelDisplay: String {
+        // Codex models aren't Claude tiers — name them as they are.
+        if isCodex { return "Codex · \(model?.isEmpty == false ? model! : "unknown")" }
         let base = tier.display
         var out = base
         if let raw = model?.lowercased() {
@@ -318,6 +329,7 @@ struct GCollision: Decodable, Identifiable {
 }
 struct GAgentSummary: Decodable {
     var working: Int?; var needs_you: Int?; var done_today: Int?; var top_tier: String?
+    var working_claude: Int?     // working Claude agents only (Codex excluded)
     var unguarded: Int?          // started before the guard, routing on
     var pinned: Int?             // still proxy-pinned, routing off
 }
@@ -336,6 +348,108 @@ struct GAgents: Decodable {
     var meta: GAgentsMeta?
 }
 
+// ---- Claude accounts (daemon `accounts` key, docs/ACCOUNTS.md) ---- //
+// Decoded leniently: every field optional, and a field of an unexpected shape
+// is dropped rather than failing the whole state.json (a front-end must never
+// go blank because the daemon grew a field).
+struct GAccountAgents: Decodable {
+    var working: Int?; var needs: Int?; var total: Int?
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        working = try? c.decodeIfPresent(Int.self, forKey: .working)
+        needs = try? c.decodeIfPresent(Int.self, forKey: .needs)
+        total = try? c.decodeIfPresent(Int.self, forKey: .total)
+    }
+    private enum K: String, CodingKey { case working, needs, total }
+}
+
+struct GAccount: Decodable, Identifiable {
+    var rawID: String?
+    var dir: String?
+    var primary: Bool?
+    var name: String?
+    var custom_name: Bool?
+    var alias: String?
+    var launch: String?
+    var email: String?
+    var org: String?
+    var plan_label: String?
+    var signed_in: Bool?
+    var slot: Int?
+    var hidden: Bool?
+    var plan: GPlan?
+    var agents: GAccountAgents?
+
+    var id: String { rawID ?? dir ?? "?" }
+    var isPrimary: Bool { primary == true }
+    /// What to call it: the daemon's name, else the dir's suffix.
+    var displayName: String {
+        if let n = name?.trimmingCharacters(in: .whitespaces), !n.isEmpty { return n }
+        let base = ((dir ?? "") as NSString).lastPathComponent
+        let suffix = base.replacingOccurrences(of: ".claude-", with: "")
+            .replacingOccurrences(of: ".claude", with: "")
+        return suffix.isEmpty ? "Personal" : suffix.capitalized
+    }
+    /// The shortest honest tag for a row: the alias (`cw`), else the name.
+    var shortTag: String {
+        if let a = alias, !a.isEmpty { return a }
+        let n = displayName
+        return n.count <= 9 ? n : String(n.prefix(8)) + "…"
+    }
+    /// One letter for the monogram.
+    var monogram: String { String(displayName.prefix(1)).uppercased() }
+    /// The command that opens this account — the alias when there is one.
+    var launchCommand: String {
+        if let a = alias, !a.isEmpty { return a }
+        if let l = launch, !l.isEmpty { return l }
+        return isPrimary ? "claude" : "CLAUDE_CONFIG_DIR=\(dir ?? "~/.claude-…") claude"
+    }
+    /// "me@work.com · Acme" — whatever identity the login carries.
+    var identityLine: String? {
+        let parts = [email, org].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+    var isSignedOut: Bool { signed_in == false }
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        func s(_ k: K) -> String? { (try? c.decodeIfPresent(String.self, forKey: k)) ?? nil }
+        func b(_ k: K) -> Bool? { (try? c.decodeIfPresent(Bool.self, forKey: k)) ?? nil }
+        rawID = s(.id); dir = s(.dir); name = s(.name); alias = s(.alias)
+        launch = s(.launch); email = s(.email); org = s(.org); plan_label = s(.plan_label)
+        primary = b(.primary); custom_name = b(.custom_name)
+        signed_in = b(.signed_in); hidden = b(.hidden)
+        slot = (try? c.decodeIfPresent(Int.self, forKey: .slot)) ?? nil
+        plan = (try? c.decodeIfPresent(GPlan.self, forKey: .plan)) ?? nil
+        agents = (try? c.decodeIfPresent(GAccountAgents.self, forKey: .agents)) ?? nil
+    }
+    private enum K: String, CodingKey {
+        case id, dir, primary, name, custom_name, alias, launch, email, org
+        case plan_label, signed_in, slot, hidden, plan, agents
+    }
+}
+
+struct GAccounts: Decodable {
+    var multi: Bool?
+    var list: [GAccount]?
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        multi = (try? c.decodeIfPresent(Bool.self, forKey: .multi)) ?? nil
+        // One malformed entry drops only itself.
+        if var arr = try? c.nestedUnkeyedContainer(forKey: .list) {
+            var out: [GAccount] = []
+            while !arr.isAtEnd {
+                if let a = try? arr.decode(GAccount.self) { out.append(a) }
+                else { _ = try? arr.decode(Skip.self) }
+            }
+            list = out
+        }
+    }
+    /// Consumes any element (object, null, string…) so the loop always advances.
+    private struct Skip: Decodable { init(from d: Decoder) {} }
+    private enum K: String, CodingKey { case multi, list }
+}
+
 struct GState: Decodable {
     var ts: Double?
     var location: GLocation?
@@ -351,9 +465,10 @@ struct GState: Decodable {
     var agents: GAgents?
     var procs: GProcs?
     var version: String?
+    var accounts: GAccounts?
 
     enum CodingKeys: String, CodingKey {
-        case ts, location, routing, keepawake, settings, usage, plan, recent, net, agents, procs, version, apps
+        case ts, location, routing, keepawake, settings, usage, plan, recent, net, agents, procs, version, apps, accounts
         case guardInfo = "guard"      // `guard` is a Swift keyword
     }
 }
@@ -425,8 +540,12 @@ struct DangerRequest: Identifiable {
     let title: String
     let message: String
     let confirmLabel: String
+    /// Which surface asked — only that surface presents the alerts, so a
+    /// mounted-but-closed dashboard never competes with the popover for them.
+    let surface: DangerSurface
     let perform: () -> Void
 }
+enum DangerSurface { case popover, dashboard }
 
 // --------------------------------------------------------------------------- //
 // Model: polls state.json, exposes it, sends commands
@@ -544,19 +663,23 @@ final class TowerModel: ObservableObject {
     /// (headline, detail) to show INSTEAD of usage meters — distinguishing an
     /// internet/connection fault from a location/VPN fault — or nil when usage
     /// should render normally.
-    var usageGate: (headline: String, detail: String)? {
+    var usageGate: (headline: String, detail: String)? { usageGate(for: state?.plan) }
+
+    /// The same gate for any account's plan. Off means off: once routing is off
+    /// or enforcement is off the daemon runs /usage directly, so a failing guard
+    /// predicate only pauses usage while the guard is actually enforcing. The
+    /// daemon's own `plan.gated` always wins.
+    func usageGate(for plan: GPlan?) -> (headline: String, detail: String)? {
         // Explicitly disabled is a separate, existing message — not a gate.
-        if state?.plan?.disabled == true { return nil }
-        let gated = state?.plan?.gated == true
-            || state?.guardInfo?.claude_allowed == false
+        if plan?.disabled == true { return nil }
+        let enforcing = state?.routing?.installed == true
+            && (state?.guardInfo?.enforce ?? true)
+        let gated = plan?.gated == true
+            || (enforcing && state?.guardInfo?.claude_allowed == false)
         guard gated else { return nil }
         let target = state?.guardInfo?.target_cc
             ?? state?.settings?.country ?? "your country"
-        // Is it the connection, or the location/VPN? Prefer the daemon's own
-        // gate_reason; fall back to net_ok.
-        let netFault = state?.plan?.gate_reason == "net"
-            || state?.guardInfo?.net_ok == false
-        if netFault {
+        if usageGateIsNet(plan) {
             return ("Usage paused — connection unstable",
                     "Can’t reach Anthropic right now. Check your internet "
                     + "connection or VPN. Usage returns on its own once the "
@@ -567,6 +690,11 @@ final class TowerModel: ObservableObject {
                 + "it to \(target). Usage returns once your location is "
                 + "confirmed.")
     }
+    /// Is a usage gate the connection (vs the location / VPN)? Prefer the
+    /// daemon's own gate_reason; fall back to net_ok.
+    func usageGateIsNet(_ plan: GPlan?) -> Bool {
+        plan?.gate_reason == "net" || state?.guardInfo?.net_ok == false
+    }
 
     // ---- Dangerous-action double confirmation ------------------------------ //
     // Turning routing off, disabling enforcement, or quitting all let Claude
@@ -576,18 +704,51 @@ final class TowerModel: ObservableObject {
     @Published var danger1: DangerRequest?   // first confirmation
     @Published var danger2: DangerRequest?   // final "are you sure" confirmation
 
-    /// Agents actively working right now — an unguarded switch-off hits them.
-    var agentsWorking: Int { workingAgents.count }
-
-    func requestDanger(_ title: String, _ message: String,
-                       confirm: String, perform: @escaping () -> Void) {
-        danger2 = nil
-        danger1 = DangerRequest(title: title, message: message,
-                                confirmLabel: confirm, perform: perform)
+    /// Claude agents actively working right now — an unguarded switch-off hits
+    /// them. The daemon's Claude-only count when it publishes one (Codex isn't
+    /// behind this guard); else the rows, Codex left out.
+    var agentsWorking: Int {
+        state?.agents?.summary?.working_claude
+            ?? workingAgents.filter { !$0.isCodex }.count
     }
-    func confirmDangerStage1() { danger2 = danger1; danger1 = nil }
-    func confirmDangerStage2() { let p = danger2?.perform; danger2 = nil; p?() }
-    func cancelDanger() { danger1 = nil; danger2 = nil }
+
+    /// Between the stages: stage 1 confirmed, stage 2 not yet on screen. Kept
+    /// published so the popover stays pinned open across the hand-off.
+    @Published private(set) var dangerStaging: UUID?
+
+    func requestDanger(_ title: String, _ message: String, from surface: DangerSurface,
+                       confirm: String, perform: @escaping () -> Void) {
+        dangerStaging = nil
+        danger2 = nil
+        danger1 = DangerRequest(title: title, message: message, confirmLabel: confirm,
+                                surface: surface, perform: perform)
+    }
+    /// Stage 1 confirmed: take the request, let alert 1 finish dismissing, then
+    /// present the final confirmation on a later runloop turn — SwiftUI drops
+    /// an alert asked for while another is still being dismissed.
+    func confirmDangerStage1() {
+        guard let req = danger1 else { return }
+        danger1 = nil
+        dangerStaging = req.id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.dangerStaging == req.id else { return }
+            self.dangerStaging = nil
+            self.danger2 = req
+        }
+    }
+    func confirmDangerStage2() {
+        let p = danger2?.perform
+        danger2 = nil
+        p?()
+    }
+    /// An alert going away clears only its own stage — the binding setter runs
+    /// AFTER a button's action, so clearing both here wiped the stage-2 request
+    /// stage 1 had just handed over (the guard could never be switched off).
+    func dismissDanger1() { if danger1 != nil { danger1 = nil } }
+    func dismissDanger2() { if danger2 != nil { danger2 = nil } }
+    func cancelDanger() { danger1 = nil; danger2 = nil; dangerStaging = nil }
+    /// Any stage of a switch-off confirmation is in flight.
+    var dangerInFlight: Bool { danger1 != nil || danger2 != nil || dangerStaging != nil }
 
     // ---- Derived agent views (shared by popover, dashboard, icon, notifier) ---- //
 
@@ -724,6 +885,7 @@ final class TowerModel: ObservableObject {
     /// browser for claude.ai.
     var hasClaudeApps: Bool {
         state?.apps?.desktop?.installed == true || state?.apps?.web?.available == true
+            || state?.apps?.codex?.installed == true
     }
     /// Claude Desktop is running WITHOUT the guard — the only Desktop state
     /// worth a popover row (Tower sees no live activity from it otherwise).
@@ -763,6 +925,100 @@ final class TowerModel: ObservableObject {
         }
     }
 
+    // ---- Claude accounts (docs/ACCOUNTS.md) -------------------------------- //
+
+    /// Every account the daemon knows, hidden ones included (Settings lists them).
+    var allAccounts: [GAccount] { state?.accounts?.list ?? [] }
+    /// The accounts the strip shows, in the daemon's (discovery) order.
+    var accounts: [GAccount] { allAccounts.filter { $0.hidden != true } }
+    /// More than one account to show → the strip, the row tags, the filter.
+    /// With one (or an older daemon) every surface looks exactly as before.
+    var multiAccount: Bool { state?.accounts?.multi == true && accounts.count > 1 }
+    var primaryAccount: GAccount? { allAccounts.first { $0.isPrimary } }
+
+    func account(id: String?) -> GAccount? {
+        guard let id else { return nil }
+        return allAccounts.first { $0.id == id }
+    }
+    /// The account a session runs under — nil for Codex rows / older daemons.
+    func accountFor(_ s: GAgentSession) -> GAccount? { account(id: s.account) }
+    /// An account's plan: its own reading, or the top-level one for the primary.
+    func plan(of a: GAccount) -> GPlan? { a.plan ?? (a.isPrimary ? state?.plan : nil) }
+
+    /// One account's number for the menu bar (Settings → Accounts → Menu bar):
+    /// nil when its limits can't honestly be shown (signed out, paused, off).
+    func accountPct(_ a: GAccount, mode: String) -> Int? {
+        guard let p = plan(of: a), p.ok == true, usageGate(for: p) == nil else { return nil }
+        switch mode {
+        case "session": return p.session?.pct
+        case "week":    return p.week?.pct
+        case "auto":    return [p.session?.pct, p.week?.pct, p.fable?.pct].compactMap { $0 }.max()
+        default:        return nil
+        }
+    }
+
+    /// The agent list's account filter (tap a card). Ignored unless it still
+    /// names a shown account, so a hidden / vanished account never strands an
+    /// empty list behind a filter nobody can see.
+    @Published var accountFilter: String?
+    var activeAccountFilter: GAccount? {
+        guard multiAccount, let id = accountFilter else { return nil }
+        return accounts.first { $0.id == id }
+    }
+    /// Keep only the filtered account's rows. Never reorders — rows hold still.
+    func filtered(_ list: [GAgentSession]) -> [GAgentSession] {
+        guard let a = activeAccountFilter else { return list }
+        return list.filter { $0.account == a.id }
+    }
+    func toggleAccountFilter(_ id: String) {
+        accountFilter = (activeAccountFilter?.id == id) ? nil : id
+    }
+
+    func renameAccount(_ id: String, _ name: String) {
+        send(["cmd": "account_rename", "id": id,
+              "name": name.trimmingCharacters(in: .whitespacesAndNewlines)])
+    }
+    func hideAccount(_ id: String, _ hidden: Bool) {
+        if hidden, accountFilter == id { accountFilter = nil }
+        send(["cmd": "account_hide", "id": id, "hidden": hidden])
+    }
+    /// Opens Terminal on `claude /login` for the account. Where the daemon can't
+    /// open a terminal it answers with the command; it goes on the clipboard and
+    /// `fallback` says so.
+    func loginAccount(_ id: String, fallback: ((String) -> Void)? = nil) {
+        request(["cmd": "account_login", "id": id]) { res in
+            guard res?["ok"] as? Bool == false, let cmd = res?["command"] as? String else { return }
+            copyToClipboard(cmd)
+            fallback?(cmd)
+        }
+    }
+    /// Registers a new account dir; the reply carries its id and the alias line.
+    func addAccount(_ name: String, done: @escaping ([String: Any]?) -> Void) {
+        request(["cmd": "account_add",
+                 "name": name.trimmingCharacters(in: .whitespacesAndNewlines)], done: done)
+    }
+
+    /// A command that wants its answer: tagged with an id, the daemon writes
+    /// `cmd/<id>.done`, polled here for a few seconds (nil on timeout).
+    func request(_ cmd: [String: Any], timeout: TimeInterval = 6,
+                 done: @escaping ([String: Any]?) -> Void) {
+        let id = UUID().uuidString
+        var c = cmd; c["id"] = id
+        send(c)
+        let reply = Paths.cmd.appendingPathComponent("\(id).done")
+        let deadline = Date().addingTimeInterval(timeout)
+        func poll() {
+            if let data = try? Data(contentsOf: reply) {
+                try? FileManager.default.removeItem(at: reply)
+                done((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])
+                return
+            }
+            guard Date() < deadline else { done(nil); return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { poll() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { poll() }
+    }
+
     // Fire-and-forget command. Written atomically (temp → rename) so the
     // daemon's watcher never reads a half-written file.
     func send(_ cmd: [String: Any]) {
@@ -783,6 +1039,11 @@ final class TowerModel: ObservableObject {
 // --------------------------------------------------------------------------- //
 // Formatting helpers
 // --------------------------------------------------------------------------- //
+func copyToClipboard(_ s: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(s, forType: .string)
+}
+
 func fmtTokens(_ n: Int) -> String {
     let d = Double(n)
     if d >= 1e9 { return String(format: "%.2fB", d / 1e9) }
