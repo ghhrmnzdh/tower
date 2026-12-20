@@ -477,7 +477,7 @@ struct DashDetail: View {
                 return "Plan updated \(agoString(sinceEpoch: u)) ago"
             }
             return "Plan limits and local estimate"
-        case .settings: return "Tower \(model.state?.version ?? "")"
+        case .settings: return "Tower \(appVersion)"
         }
     }
 
@@ -2359,12 +2359,16 @@ struct UsagePage: View {
 struct PlanLimitsPanel: View {
     @ObservedObject var model: TowerModel
     var body: some View {
-        let plan = model.state?.plan
-        // With several accounts this panel is the primary's detail, and says so.
-        Panel(model.multiAccount ? "Plan limits · \(model.primaryAccount?.displayName ?? "Primary")"
-                                 : "Plan limits", symbol: "gauge.with.dots.needle.33percent") {
-            if model.usageGate != nil {
+        let plan = model.focusPlan
+        // With several accounts: the picked account's limits (tap a card), else
+        // the primary's — and the title says whose.
+        Panel(model.focusName.map { "Plan limits · \($0)" } ?? "Plan limits",
+              symbol: "gauge.with.dots.needle.33percent") {
+            if model.usageGate(for: plan) != nil {
                 UsageGateNote(model: model)
+            } else if model.focusAccount?.isSignedOut == true {
+                Text("Not signed in — sign in from its card to read its limits.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
             } else if plan?.disabled == true {
                 Text("Live limits are off — turn them on in Settings.")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
@@ -2422,7 +2426,10 @@ struct EstimatePanel: View {
     var body: some View {
         let u = model.state?.usage
         let bm = u?.byModel ?? []
-        Panel("Cost estimate", symbol: "dollarsign.circle") {
+        // Local transcripts: one corpus for every account on this Mac (their
+        // folders are often shared), so this never narrows — and says so.
+        Panel(model.multiAccount ? "Cost estimate · all accounts" : "Cost estimate",
+              symbol: "dollarsign.circle") {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .firstTextBaseline, spacing: 18) {
                     StatTile(label: "Today", value: fmtCost(u?.today?.cost ?? 0),
@@ -2473,7 +2480,8 @@ struct WeekPanel: View {
         let series = model.state?.usage?.series ?? []
         let total = series.reduce(0) { $0 + $1.cost }
         let today = series.last?.day
-        Panel("Last 7 days", symbol: "chart.bar.xaxis") {
+        Panel(model.multiAccount ? "Last 7 days · all accounts" : "Last 7 days",
+              symbol: "chart.bar.xaxis") {
             if !series.contains(where: { $0.cost > 0 }) {
                 Text("No local usage recorded yet").font(.system(size: 11)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: height * 0.6)
@@ -2527,12 +2535,14 @@ struct ContributionsPanel: View {
     @State private var window = "24h"
 
     var body: some View {
-        let windows = model.state?.plan?.windows ?? [:]
+        let plan = model.focusPlan
+        let windows = plan?.windows ?? [:]
         let w = windows[window] ?? windows.values.first
-        Panel(model.multiAccount ? "Where \(model.primaryAccount?.displayName ?? "your")’s limits go"
-                                 : "Where your limits go", symbol: "chart.pie") {
-            if model.usageGate != nil || windows.isEmpty {
-                Text(model.usageGate != nil ? "Paused with your plan limits." : "Nothing reported yet.")
+        let gated = model.usageGate(for: plan) != nil
+        Panel(model.focusName.map { "Where \($0)’s limits go" } ?? "Where your limits go",
+              symbol: "chart.pie") {
+            if gated || windows.isEmpty {
+                Text(gated ? "Paused with your plan limits." : "Nothing reported yet.")
                     .font(.system(size: 12)).foregroundStyle(.tertiary)
             } else {
                 VStack(alignment: .leading, spacing: 12) {
@@ -2694,7 +2704,7 @@ struct SettingsPage: View {
             .onChange(of: [trackSession, trackWeek, trackFable]) { refreshIcon() }
 
             Section {
-                LabeledContent("Version", value: model.state?.version ?? "—")
+                LabeledContent("Version", value: appVersion)
                 LabeledContent("Reset") {
                     Button("Reset to Defaults…", role: .destructive) { confirmReset() }
                 }
@@ -2880,3 +2890,8 @@ struct SectionOrderRow: View {
         .accessibilityHint("Drag to reorder")
     }
 }
+
+/// This app's own version (Info.plist) — the one source of truth; the daemon
+/// reads the same plist.
+let appVersion: String =
+    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"

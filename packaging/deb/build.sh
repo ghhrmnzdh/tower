@@ -92,6 +92,9 @@ mkdir -p "$PKG/DEBIAN" \
 # _wincurses.py are left out on purpose: they are imported only when
 # os.name == "nt", so on a Debian system they are dead weight.
 install -m 0644 "$ROOT/src/towerd.py"      "$PKG/usr/lib/tower/towerd.py"
+# No Info.plist ships in the .deb: stamp the daemon's version fallback.
+sed -i.bak "s/^TOWER_VERSION_FALLBACK = .*/TOWER_VERSION_FALLBACK = \"$VERSION\"/" \
+  "$PKG/usr/lib/tower/towerd.py" && rm -f "$PKG/usr/lib/tower/towerd.py.bak"
 install -m 0644 "$ROOT/src/tower-tui.py"   "$PKG/usr/lib/tower/tower-tui.py"
 install -m 0644 "$ROOT/src/tower-tray.py"  "$PKG/usr/lib/tower/tower-tray.py"
 install -m 0644 "$ROOT/src/_linux.py"      "$PKG/usr/lib/tower/_linux.py"

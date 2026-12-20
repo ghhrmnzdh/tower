@@ -935,6 +935,16 @@ final class TowerModel: ObservableObject {
     /// With one (or an older daemon) every surface looks exactly as before.
     var multiAccount: Bool { state?.accounts?.multi == true && accounts.count > 1 }
     var primaryAccount: GAccount? { allAccounts.first { $0.isPrimary } }
+    /// The account the usage views describe: the one picked (tap a card),
+    /// else the primary. Nil with a single account.
+    var focusAccount: GAccount? {
+        guard multiAccount else { return nil }
+        return activeAccountFilter ?? primaryAccount
+    }
+    /// That account's real plan (/usage) — the top-level plan with one account.
+    var focusPlan: GPlan? { focusAccount.map { plan(of: $0) } ?? state?.plan }
+    /// "Work" — for panel titles; nil with a single account.
+    var focusName: String? { focusAccount?.displayName }
 
     func account(id: String?) -> GAccount? {
         guard let id else { return nil }
@@ -975,18 +985,18 @@ final class TowerModel: ObservableObject {
     }
 
     func renameAccount(_ id: String, _ name: String) {
-        send(["cmd": "account_rename", "id": id,
+        send(["cmd": "account_rename", "account": id,
               "name": name.trimmingCharacters(in: .whitespacesAndNewlines)])
     }
     func hideAccount(_ id: String, _ hidden: Bool) {
         if hidden, accountFilter == id { accountFilter = nil }
-        send(["cmd": "account_hide", "id": id, "hidden": hidden])
+        send(["cmd": "account_hide", "account": id, "hidden": hidden])
     }
     /// Opens Terminal on `claude /login` for the account. Where the daemon can't
     /// open a terminal it answers with the command; it goes on the clipboard and
     /// `fallback` says so.
     func loginAccount(_ id: String, fallback: ((String) -> Void)? = nil) {
-        request(["cmd": "account_login", "id": id]) { res in
+        request(["cmd": "account_login", "account": id]) { res in
             guard res?["ok"] as? Bool == false, let cmd = res?["command"] as? String else { return }
             copyToClipboard(cmd)
             fallback?(cmd)

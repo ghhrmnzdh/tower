@@ -72,16 +72,19 @@ never realpath'd, because a `~/.claude-work/projects` may be a symlink into
 Agent session rows carry `"account": "<id>"` (null for Codex rows).
 
 ## Commands (`cmd/*.json`)
-- `{"cmd": "account_rename", "id": "…", "name": "Work"}` — `""` restores the derived name.
+`"account"` names the account; `"id"` stays the reply id (`cmd/<id>.done`).
+An older sender that put the account in `"id"` is still understood.
+
+- `{"cmd": "account_rename", "account": "…", "name": "Work"}` — `""` restores the derived name.
 - `{"cmd": "account_add", "name": "Client"}` — creates `~/.claude-<slug>` if
   missing (linking `settings.json`, `CLAUDE.md`, `skills`, `agents`, `commands`
   and `plugins` from `~/.claude` so your setup comes along — history stays
   separate), registers it, routes + hooks it. The suggested alias never shadows
   an existing command. Returns `{ok, id, dir, launch, alias_line}`.
-- `{"cmd": "account_login", "id": "…"}` — opens Terminal on
+- `{"cmd": "account_login", "account": "…"}` — opens Terminal on
   `CLAUDE_CONFIG_DIR=<dir> claude /login` (user-initiated; macOS `open` of a
   `.command` file, no Automation prompt). Returns `{ok}` or `{ok:false, command}`
   where it can't open a terminal (copy the command instead).
-- `{"cmd": "account_hide", "id": "…", "hidden": true}` — drops it from the
+- `{"cmd": "account_hide", "account": "…", "hidden": true}` — drops it from the
   strip (never deletes anything). The primary can't be hidden.
 - `refreshplan` refreshes every account.

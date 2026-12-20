@@ -33,6 +33,28 @@ import threading
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timedelta
+
+# The one version: CFBundleShortVersionString in Info.plist — beside the app
+# bundle's Resources (Contents/Info.plist) or beside src/ in a checkout. The
+# .deb carries no plist, so its build stamps the fallback below.
+TOWER_VERSION_FALLBACK = "4.1.0"
+
+
+def _tower_version():
+    import plistlib
+    here = os.path.dirname(os.path.abspath(__file__))
+    for p in (os.path.join(here, "..", "Info.plist"), os.path.join(here, "Info.plist")):
+        try:
+            with open(p, "rb") as f:
+                v = plistlib.load(f).get("CFBundleShortVersionString")
+            if v:
+                return str(v)
+        except Exception:  # noqa: BLE001 — absent / unreadable: use the stamp
+            pass
+    return TOWER_VERSION_FALLBACK
+
+
+TOWER_VERSION = _tower_version()
 try:
     from zoneinfo import ZoneInfo
 except ImportError:                       # zoneinfo is stdlib on 3.9+
@@ -160,12 +182,55 @@ DEFAULT_PRICE = (15.0, 75.0, 18.75, 1.50)
 DEFAULT_PLAN_WEEK_TOKENS = 400_000_000
 
 
+LOG_MAX_BYTES = 4 << 20     # daemon.log rolls to daemon.log.1 past this
+
+
 def log(msg):
+    """Append one line. The log runs for weeks, so it rolls over at
+    LOG_MAX_BYTES (one old generation kept) instead of growing without end."""
     try:
         with open(LOG_FILE, "a") as f:
             f.write(f"{datetime.now().isoformat(timespec='seconds')} {msg}\n")
+            big = f.tell() > LOG_MAX_BYTES
+        if big:
+            os.replace(LOG_FILE, LOG_FILE + ".1")
     except OSError:
         pass
+
+
+SUPERVISE_BACKOFF_MAX_S = 60.0
+
+
+def _supervised(state, name, fn, *args, floor_s=1.0,
+                cap_s=SUPERVISE_BACKOFF_MAX_S):
+    """A thread target that runs `fn(*args)` and, if it ever raises, logs it and
+    runs it again (1 s, 2 s, … up to a minute apart) until the daemon stops.
+    Most loops catch their own errors, but not all of them catch all of them,
+    and an uncaught exception ended its thread in silence: a dead geo loop left
+    the gate shut for good (fail-closed, but stuck), a dead plan loop froze the
+    meters on "refreshing". A loop that returns normally is done.
+
+    `floor_s`/`cap_s` bound the restart delay. The plan loops pass their own
+    active/idle floors: a restart re-enters with a fresh schedule and probes at
+    once, and `claude -p /usage` is far too dear to run on a crash loop's clock."""
+    def run():
+        backoff = floor_s
+        while True:
+            t0 = time.monotonic()
+            try:
+                fn(*args)
+                return
+            except Exception as e:  # noqa: BLE001
+                import traceback
+                where = traceback.extract_tb(e.__traceback__)[-1]
+                log(f"{name} thread crashed ({e.__class__.__name__}: {e} "
+                    f"at line {where.lineno}); restarting in {backoff:.0f}s")
+            if time.monotonic() - t0 > max(cap_s, SUPERVISE_BACKOFF_MAX_S):
+                backoff = floor_s       # it ran a good while: not a crash loop
+            if state.stop.wait(backoff):
+                return
+            backoff = min(backoff * 2, max(cap_s, floor_s))
+    return run
 
 
 def load_config():
@@ -1130,12 +1195,17 @@ def _serve_hook(conn, state, raw):
     hl = head.lower()
     chunks, got = [body], len(body)
     if b"transfer-encoding: chunked" in hl:
-        buf = body
-        while not buf.endswith(b"0\r\n\r\n"):
+        buf, tail = body, body[-5:]
+        # The terminator is checked on `tail` (the last bytes RECEIVED), not on
+        # `buf`: past HOOK_BODY_MAX buf stops growing, and checking it then never
+        # saw the end — the read ran on until the client's 2 s hook timeout.
+        while not tail.endswith(b"0\r\n\r\n"):
             c = conn.recv(65536)
             if not c:
                 break
-            buf += c if len(buf) < HOOK_BODY_MAX else b""
+            tail = (tail + c)[-5:]
+            if len(buf) < HOOK_BODY_MAX:
+                buf += c
         data, rest = b"", buf
         while rest:
             size_line, _, rest = rest.partition(b"\r\n")
@@ -1232,11 +1302,11 @@ def proxy_loop(state, srv):
         try:
             threading.Thread(target=_handle_proxy_client, args=(conn, state),
                              daemon=True).start()
-        except RuntimeError as e:   # can't start new thread: fail THIS client
-            try:                    # fast (closed → Claude retries at once)
-                conn.close()        # rather than hang it, and keep accepting
-            except OSError:
-                pass
+        except Exception as e:  # noqa: BLE001 — RuntimeError (no thread to
+            try:                    # spare) or anything else: fail THIS client
+                conn.close()        # fast (closed → Claude retries at once)
+            except OSError:         # rather than hang it, and keep accepting —
+                pass                # this loop is the one that must never end
             if time.monotonic() - last_log > 30:
                 last_log = time.monotonic()
                 log(f"proxy thread start failed (continuing): {e}")
@@ -1256,6 +1326,27 @@ def raise_fd_limit(want=8192):
             resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
     except (ImportError, ValueError, OSError) as e:
         log(f"fd limit unchanged: {e}")
+
+
+PROXY_UP_RECHECK_S = 5.0
+_PROXY_UP = {}      # port -> (checked mono, up)
+
+
+def _proxy_up_cached(port):
+    """proxy_is_up for state.json, re-probed at most every PROXY_UP_RECHECK_S.
+    The probe is a real connect to our own listener — which also costs the
+    proxy an accept and a handler thread — and the state writer builds up to
+    several times a second while agents work. A listener that dies is still
+    reported within seconds (and the app's own respawn works on its own clock)."""
+    now = time.monotonic()
+    hit = _PROXY_UP.get(port)
+    if hit and now - hit[0] < PROXY_UP_RECHECK_S:
+        return True                 # only "up" is cached: "down" re-probes
+    up = proxy_is_up(port)
+    _PROXY_UP.clear()
+    if up:
+        _PROXY_UP[port] = (now, True)
+    return up
 
 
 def proxy_is_up(port):
@@ -1316,6 +1407,20 @@ def _tcp_ms(host, port, timeout=NET_TIMEOUT):
         s.close()
 
 
+_PROBE_CTX = []
+
+
+def _probe_ssl_ctx():
+    """One verifying TLS context for every probe. create_default_context()
+    re-loads and parses the whole CA bundle: ~4 ms of CPU, every 5 s, more than
+    the handshake itself. A context is safe to share across threads for
+    wrap_socket. Verification is unchanged — a captive portal's forged cert
+    still fails it, which is what _classify reads as "tls"."""
+    if not _PROBE_CTX:
+        _PROBE_CTX.append(ssl.create_default_context())
+    return _PROBE_CTX[0]
+
+
 def _api_probe(timeout=NET_TIMEOUT):
     """DNS + TCP + TLS handshake to api.anthropic.com — proves the layers
     that distinguish "my network can reach Anthropic" from "it can't" without
@@ -1340,7 +1445,7 @@ def _api_probe(timeout=NET_TIMEOUT):
         return None, "tcp"
     try:
         sock.settimeout(max(timeout - (time.monotonic() - t0), 0.1))
-        ssl.create_default_context().wrap_socket(
+        _probe_ssl_ctx().wrap_socket(
             sock, server_hostname=API_PROBE_HOST).close()
         return (time.monotonic() - t0) * 1000.0, None
     except socket.timeout:
@@ -2322,32 +2427,47 @@ def _read_new_lines(path, offset):
             return
 
 
+SETTINGS_RECHECK_S = 2.0    # re-stat one settings file at most this often
+
+
 class SettingsCache:
     """mtime-cached reader for Claude `settings.json` files (user + per-project).
     Resolves each session's effort level without re-parsing JSON every 2s cycle:
-    a path is only re-read when its mtime changes. Strictly read-only."""
+    a path is only re-read when its mtime changes. Strictly read-only.
+
+    Each row asks for model, effort and context-window — three files each — and
+    every hook event rebuilds every row: dozens of stats per event with a few
+    agents at work, almost all of files that don't exist. So a path (present or
+    missing) is re-stat'ed at most every SETTINGS_RECHECK_S; a settings edit
+    still shows within that."""
 
     def __init__(self):
-        self._cache = {}        # path -> (mtime, dict|None)
+        self._cache = {}        # path -> (checked mono, mtime|None, dict|None)
 
     def get(self, path):
+        now = time.monotonic()
+        hit = self._cache.get(path)
+        if hit and now - hit[0] < SETTINGS_RECHECK_S:
+            return hit[2]
         try:
             mt = os.stat(path).st_mtime
         except OSError:
-            self._cache.pop(path, None)
-            return None
-        hit = self._cache.get(path)
-        if hit and hit[0] == mt:
-            return hit[1]
+            mt = None
+        if hit and hit[1] == mt:
+            self._cache[path] = (now, mt, hit[2])
+            return hit[2]
         data = None
-        try:
-            with open(path) as f:
-                d = json.load(f)
-            if isinstance(d, dict):
-                data = d
-        except Exception:  # noqa: BLE001
-            data = None
-        self._cache[path] = (mt, data)
+        if mt is not None:
+            try:
+                with open(path) as f:
+                    d = json.load(f)
+                if isinstance(d, dict):
+                    data = d
+            except Exception:  # noqa: BLE001
+                data = None
+        if len(self._cache) > 1024:     # weeks of project folders: stay bounded
+            self._cache.clear()
+        self._cache[path] = (now, mt, data)
         return data
 
 
@@ -3088,7 +3208,7 @@ class AgentMonitor:
 
         val = _pick(self._settings.get(CLAUDE_SETTINGS))
         base = git_root or cwd
-        if base:
+        if base and not _is_protected(base):    # never stat inside a TCC folder
             for name in ("settings.json", "settings.local.json"):
                 v = _pick(self._settings.get(os.path.join(base, ".claude", name)))
                 if v:
@@ -3105,7 +3225,7 @@ class AgentMonitor:
             return d.get("model") if isinstance(d, dict) else None
         mid = _model(self._settings.get(CLAUDE_SETTINGS))
         base = git_root or cwd
-        if base:
+        if base and not _is_protected(base):    # never stat inside a TCC folder
             for name in ("settings.json", "settings.local.json"):
                 m = _model(self._settings.get(os.path.join(base, ".claude", name)))
                 if m:
@@ -3710,6 +3830,9 @@ class CodexWatcher:
 
 # --------------------------------------------------------------------------- #
 USAGE_RECALC_S = 60.0   # rebuild an unchanged view at most this often (decay)
+USAGE_ACTIVE_RECALC_S = 24.0  # …and a changing one at most this often
+USAGE_WALK_S = 60.0     # walk every transcript folder at most this often…
+USAGE_HOT_S = 600.0     # …between walks, follow only files written this recently
 USAGE_SERIES_DAYS = 7   # the day series (local days ending today)
 WEEK_S = 7 * 86400
 
@@ -3754,6 +3877,9 @@ class UsageIndex:
         self._files = {}
         self.snapshot = self._empty()
         self._calc_key, self._calc_ts = None, 0.0
+        self._walk_at = None        # monotonic time of the last full walk
+        self._window = None         # window_start of the last scan
+        self._dirty = False         # rows changed since the last merge
 
     @staticmethod
     def _empty():
@@ -3778,36 +3904,74 @@ class UsageIndex:
 
     def _scan(self, window_start):
         """Bring every transcript written since `window_start` up to date and
-        forget the rest (their rows all predate the window)."""
-        try:
-            dirs = _project_dirs()
-        except OSError:
-            return False                # keep the last view on a transient error
+        forget the rest (their rows all predate the window).
+
+        Two tiers, so a tick costs what is moving, not the size of ~/.claude:
+        a full walk (every folder, every file stat'ed) runs every USAGE_WALK_S;
+        the ticks between re-stat only the hot files — written within
+        USAGE_HOT_S — and list only their folders (plus each hot session's
+        subagents/ folder), which is where a new transcript appears while
+        agents work. A cold file that wakes up (a resumed old session) or a
+        brand-new project folder is picked up by the next full walk."""
+        now = time.monotonic()
+        if self._window is not None and window_start < self._window:
+            self._walk_at = None        # the window grew back: files we dropped count again
+        self._window = window_start
+        if self._walk_at is None or now - self._walk_at >= USAGE_WALK_S:
+            try:
+                dirs = _project_dirs()
+            except OSError:
+                return False            # keep the last view on a transient error
+            self._walk_at = now
+            changed, seen = False, set()
+            for path, st in _iter_transcripts(dirs, nested=True):
+                if st.st_mtime < window_start:
+                    continue
+                seen.add(path)
+                changed |= self._visit(path, st)
+            for path in list(self._files):
+                if path in seen:
+                    continue
+                # Unseen: gone, aged out — or its folder failed to list this
+                # once (EMFILE…), which must not drop its rows and re-parse it
+                # from byte 0 on the next walk. Ask the file itself.
+                try:
+                    gone = os.stat(path).st_mtime < window_start
+                except FileNotFoundError:
+                    gone = True
+                except OSError:
+                    gone = False
+                if gone:
+                    del self._files[path]
+                    changed = True
+            return changed
+        hot_after = time.time() - USAGE_HOT_S
+        hot = [p for p, rec in self._files.items() if rec["mtime"] >= hot_after]
+        dirs = {os.path.dirname(p) for p in hot}
+        dirs.update(p[:-len(".jsonl")] + os.sep + "subagents" for p in hot
+                    if os.path.basename(os.path.dirname(p)) != "subagents")
         changed = False
-        seen = set()
-        for path, st in _iter_transcripts(dirs, nested=True):
-            if st.st_mtime < window_start:
-                continue
-            seen.add(path)
-            rec = self._files.get(path)
-            if (rec is not None and rec["mtime"] == st.st_mtime
-                    and rec["size"] == st.st_size):
-                continue
-            if (rec is None or st.st_size < rec["offset"]
-                    or st.st_ino != rec["ino"]):
-                # new, shrunk, or replaced by another file: read from the top
-                rec = {"mtime": 0.0, "size": 0, "ino": st.st_ino, "offset": 0,
-                       "rows": {}}
-                self._files[path] = rec
-            self._tail(path, rec)
-            rec["mtime"] = st.st_mtime
-            rec["size"] = st.st_size
-            changed = True
-        for path in list(self._files):
-            if path not in seen:
-                del self._files[path]
-                changed = True
+        for path, st in _iter_transcripts(sorted(dirs)):
+            if st.st_mtime >= window_start:
+                changed |= self._visit(path, st)
         return changed
+
+    def _visit(self, path, st):
+        """Tail one transcript if it moved since we last read it."""
+        rec = self._files.get(path)
+        if (rec is not None and rec["mtime"] == st.st_mtime
+                and rec["size"] == st.st_size):
+            return False
+        if (rec is None or st.st_size < rec["offset"]
+                or st.st_ino != rec["ino"]):
+            # new, shrunk, or replaced by another file: read from the top
+            rec = {"mtime": 0.0, "size": 0, "ino": st.st_ino, "offset": 0,
+                   "rows": {}}
+            self._files[path] = rec
+        self._tail(path, rec)
+        rec["mtime"] = st.st_mtime
+        rec["size"] = st.st_size
+        return True
 
     def _tail(self, path, rec):
         rows = rec["rows"]
@@ -3866,15 +4030,20 @@ class UsageIndex:
             week_start = time.mktime(
                 (today - timedelta(days=today.weekday())).timetuple())
             week_basis = "calendar"
-        changed = self._scan(min(day_starts[0], week_start))
+        self._dirty |= self._scan(min(day_starts[0], week_start))
         # Nothing appended and the day hasn't turned: every number is the same
         # except the time-decaying ones (live tokens/min, pace), which only need
-        # a refresh once a minute. Skip the full re-merge until then.
+        # a refresh once a minute. Skip the full re-merge until then. While
+        # agents stream, something is appended on every tick, and the re-merge
+        # walks the whole window's rows (tens of thousands) — so it runs at most
+        # every USAGE_ACTIVE_RECALC_S. The tails above still keep up each tick,
+        # so the deferred merge costs the same whenever it lands.
         key = (today_start, self.state.plan_week_tokens, week_start)
-        if (not changed and key == self._calc_key
-                and now_e - self._calc_ts < USAGE_RECALC_S):
+        wait = USAGE_ACTIVE_RECALC_S if self._dirty else USAGE_RECALC_S
+        if key == self._calc_key and now_e - self._calc_ts < wait:
             return
         self._calc_key, self._calc_ts = key, now_e
+        self._dirty = False
         elapsed_frac = max((now_e - week_start) / WEEK_S, 1e-3)
         settled = now_e - week_start >= 86400
 
@@ -4961,9 +5130,10 @@ class Accounts:
                     self.identify(a)
                     if not a["primary"] and not a["thread"]:
                         a["thread"] = True
-                        threading.Thread(target=account_plan_loop,
-                                         args=(self.state, self, a),
-                                         daemon=True).start()
+                        threading.Thread(target=_supervised(
+                            self.state, "plan [account]", account_plan_loop,
+                            self.state, self, a, floor_s=PLAN2_ACTIVE_S,
+                            cap_s=PLAN2_IDLE_S), daemon=True).start()
             except Exception as e:  # noqa: BLE001
                 log(f"accounts error: {e}")
             if self._wake.wait(ACCOUNT_TICK_S):
@@ -5770,7 +5940,7 @@ def build_state(state, usage, net, agents):
         "guard": {"target_cc": state.target_cc, "enforce": state.enforce,
                   "block_all": state.block_all, "allowed": state.allowed,
                   "blocked": state.blocked, "proxy_port": state.proxy_port,
-                  "proxy_up": proxy_is_up(state.proxy_port),
+                  "proxy_up": _proxy_up_cached(state.proxy_port),
                   # Fail-closed gate state: is a Claude request permitted right
                   # now, and if not, is it geo or net that's holding it back?
                   "claude_allowed": state.claude_allowed(),
@@ -5812,7 +5982,7 @@ def build_state(state, usage, net, agents):
         # from their own platform (lid mode, whether a tab can be focused).
         "platform": ("windows" if IS_WINDOWS
                      else "linux" if IS_LINUX else "macos"),
-        "version": "3.0",
+        "version": TOWER_VERSION,
     }
 
 
@@ -5827,8 +5997,10 @@ def state_writer(state, usage, net, agents, interval=1.0):
             ts = d.pop("ts")
             body = json.dumps(d)
             if body != last_body or ts - last_t >= STATE_HEARTBEAT_S:
-                d["ts"] = ts
-                _atomic_write(STATE_FILE, json.dumps(d))
+                # Serialize once: splice the timestamp in front of the body we
+                # already have (same JSON as dumping d with "ts" first).
+                _atomic_write(STATE_FILE,
+                              '{"ts": ' + json.dumps(ts) + ", " + body[1:])
                 last_body, last_t = body, ts
         except Exception as e:  # noqa: BLE001
             log(f"state write error: {e}")
@@ -5889,13 +6061,17 @@ def dispatch(state, usage, net, agents, req):
         reg = agents.accounts
         if reg is None:
             return {"ok": False, "error": "accounts not ready"}
+        # "account" names the account; "id" is the reply id when a front-end
+        # awaits an answer (request() overwrites it). Older senders put the
+        # account in "id" (and await under that same id) — still accepted.
+        aid = req.get("account") or req.get("id")
         if cmd == "account_rename":
-            return reg.rename(req.get("id"), req.get("name"))
+            return reg.rename(aid, req.get("name"))
         if cmd == "account_hide":
-            return reg.hide(req.get("id"), bool(req.get("hidden", True)))
+            return reg.hide(aid, bool(req.get("hidden", True)))
         if cmd == "account_add":
             return reg.add(req.get("name"))
-        return reg.login(req.get("id"))
+        return reg.login(aid)
     if cmd == "speedtest":
         return net.start_speedtest()
     if cmd == "focus":
@@ -5981,6 +6157,9 @@ def _cmd_dir_watch():
 def command_watcher(state, usage, net, agents):
     os.makedirs(CMD_DIR, exist_ok=True)
     watch = _cmd_dir_watch()
+    # A quit left behind for a daemon that was already dead (the app writes it
+    # and exits) must not shut down the NEXT daemon the moment it starts.
+    born = time.time() - 1.0
     while not state.stop.is_set():
         did = False
         try:
@@ -5989,8 +6168,13 @@ def command_watcher(state, usage, net, agents):
                     continue
                 path = os.path.join(CMD_DIR, name)
                 try:
+                    stale = os.stat(path).st_mtime < born
                     with open(path) as f:
                         req = json.load(f)
+                    if stale and isinstance(req, dict) \
+                            and req.get("cmd") == "quit":
+                        log("ignored a quit left for a previous daemon")
+                        raise ValueError("stale quit")
                 except Exception:
                     try:
                         os.remove(path)
@@ -6029,6 +6213,12 @@ def command_watcher(state, usage, net, agents):
                 watch[0].close()
                 os.close(watch[1])
             watch = _cmd_dir_watch()
+        except Exception as e:  # noqa: BLE001
+            # Anything else (EACCES, EMFILE, a bad .done write…) used to end this
+            # thread silently, and with it every command — Quit included.
+            log(f"command watcher error: {e}")
+            state.stop.wait(1.0)
+            continue
         if did:
             continue                    # loop hot after a cmd
         if watch:
@@ -6281,20 +6471,26 @@ def main():
         return
     state.proxy_port = proxy_port
 
-    threading.Thread(target=geo_loop, args=(state,), daemon=True).start()
+    threading.Thread(target=_supervised(state, "geo", geo_loop, state),
+                     daemon=True).start()
     proxy_thread = threading.Thread(target=proxy_loop,
                                     args=(state, proxy_sock), daemon=True)
     proxy_thread.start()
-    threading.Thread(target=usage.loop, daemon=True).start()
-    threading.Thread(target=plan_loop, args=(state,), daemon=True).start()
-    threading.Thread(target=net.loop, daemon=True).start()
-    threading.Thread(target=agents.loop, daemon=True).start()
-    threading.Thread(target=CodexWatcher(state, agents).loop,
+    # Every loop runs under _supervised: an uncaught exception restarts it
+    # (logged, backed off) instead of silently ending that part of Tower.
+    threading.Thread(target=_supervised(state, "plan", plan_loop, state,
+                                        floor_s=PLAN_ACTIVE_S,
+                                        cap_s=PLAN_IDLE_S),
                      daemon=True).start()
-    threading.Thread(target=state_writer, args=(state, usage, net, agents),
-                     daemon=True).start()
-    threading.Thread(target=command_watcher, args=(state, usage, net, agents),
-                     daemon=True).start()
+    for name, fn, args in (
+            ("usage", usage.loop, ()),
+            ("net", net.loop, ()),
+            ("agents", agents.loop, ()),
+            ("codex", CodexWatcher(state, agents).loop, ()),
+            ("state-writer", state_writer, (state, usage, net, agents)),
+            ("commands", command_watcher, (state, usage, net, agents))):
+        threading.Thread(target=_supervised(state, name, fn, *args),
+                         daemon=True).start()
     # A crash (or kill -9) can't run the release above, and `pmset disablesleep`
     # outlives the process — the Mac would then never sleep, lid closed, in a
     # bag. If Tower's rule is installed, assume a lingering disablesleep is ours
@@ -6305,7 +6501,8 @@ def main():
         if os.path.exists(SUDOERS_FILE) and _sleep_disabled():
             if _pmset_nopasswd("0"):
                 log("keep-awake: cleared a legacy pmset lid hold")
-    threading.Thread(target=keepawake_loop, args=(state, agents),
+    threading.Thread(target=_supervised(state, "keep-awake", keepawake_loop,
+                                        state, agents),
                      daemon=True).start()
 
     # ON BY DEFAULT: unless you have EXPLICITLY turned routing off before
@@ -6321,7 +6518,8 @@ def main():
     except Exception as e:  # noqa: BLE001
         log(f"accounts scan failed: {e}")
     agents.accounts = accounts
-    threading.Thread(target=accounts.loop, daemon=True).start()
+    threading.Thread(target=_supervised(state, "accounts", accounts.loop),
+                     daemon=True).start()
     if state.cfg.get("routed", True):
         if route_on(state.proxy_port):
             log("routing on at startup (default-on)")

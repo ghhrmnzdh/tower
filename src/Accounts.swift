@@ -308,6 +308,32 @@ struct AccountMenu: View {
             Divider()
             Button("Hide from the Strip") { model.hideAccount(account.id, true) }
         }
+        Divider()
+        Button("Add Another Account…") { openAccountsSettings() }
+    }
+}
+
+/// Settings opens with Accounts on top — where an account is added.
+@MainActor func openAccountsSettings() {
+    (NSApp.delegate as? AppDelegate)?.openDashboard(tab: .settings)
+}
+
+/// One account: a quiet way to add the next. A small person-plus beside the
+/// plan header — no card, no strip, nothing to set up until you want it.
+struct AddAccountHint: View {
+    @State private var hovering = false
+    var body: some View {
+        Button { openAccountsSettings() } label: {
+            Image(systemName: "person.crop.circle.badge.plus")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(hovering ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+                .frame(width: 18, height: 16)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Add another Claude account")
+        .accessibilityLabel("Add another Claude account")
     }
 }
 

@@ -67,6 +67,39 @@ Windows has the daemon and dashboard as a
 
 ---
 
+## 4.1.0: every account, one tower
+
+- **Several Claude accounts.** A personal Max plan and a Team plan at work, say.
+  Tower finds each Claude Code login by itself (`~/.claude`, any
+  `CLAUDE_CONFIG_DIR` your shell sets, any `~/.claude-*` folder), guards and
+  routes every one of them, and reads each account's real limits with its own
+  sign-in. The popover gives each account a card (its own colour, its name,
+  its weekly limit by default; pick Session / Week / Fable in Settings); click a
+  card to see only that account's agents and limits, double-click its name to
+  rename it. The menu bar shows each account's weekly % beside the radar. With
+  one account nothing changes; adding another is one step in Settings →
+  Accounts. The terminal dashboard and the Linux tray have it too.
+- **Codex, observed.** Running Codex CLI sessions show up in the same agent
+  list, read-only from Codex's own session logs, never steered. An optional
+  Codex fence sends a Codex you open from Tower through the same guard.
+  Thanks to [Amir Hosseini](https://github.com/amirhsi) (#5).
+- **The main switch turns off again.** Turning the guard off asks twice and
+  says how many agents are working, but it never blocks you: the second
+  confirmation used to vanish, so the only way off was to quit Tower. Usage
+  stays visible while the guard is off.
+- **"Not signed in", said plainly** instead of "could not parse /usage output".
+  Thanks to [Mahdi Davoodi](https://github.com/mahdidavoodi7) (#6).
+- **Windows: Claude Desktop from the Microsoft Store** is found and opened
+  through the guard from the terminal dashboard (preview). Thanks to
+  [silentmk1](https://github.com/silentmk1) (#8).
+- **Lighter and sturdier daemon.** The local usage scan costs ~11× less when
+  nothing changed, state writes and hook handling ~2× less; a crashed
+  background loop now restarts itself (with backoff) instead of dying silently;
+  a malformed command file or an oversized hook request no longer stalls
+  anything; `daemon.log` rolls over at 4 MB.
+- **The version is right.** Settings shows the app's real version, read from
+  one place.
+
 ## 4.0.2: long chats on a thin uplink
 
 - **A slow upload is no longer cut at ten minutes.** A chat full of screenshots

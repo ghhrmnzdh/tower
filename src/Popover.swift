@@ -1302,6 +1302,7 @@ struct PlanSection: View {
                 Spacer()
                 if let p = plan, p.ok == true, model.usageGate == nil { Text(headerLine(p, fetching: fetching))
                     .font(TowerDesign.Font.caption).monospacedDigit().foregroundStyle(.tertiary) }
+                if !multi, model.state?.accounts != nil { AddAccountHint() }
             }
             if model.usageGate != nil {
                 // Guard isn't passing Claude → /usage can't be read. One calm
