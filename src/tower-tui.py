@@ -695,7 +695,42 @@ def open_web(s):
         send({"cmd": "web"})
 
 
+def _msix_open(win, s):
+    d = (s.get("apps") or {}).get("desktop") or {}
+    win.nodelay(False)
+    try:
+        if not d.get("msix"):
+            message = "Original daemon or no state. Restart Windows and start the patched Tower first."
+        else:
+            rid = uuid.uuid4().hex
+            reply = os.path.join(CMD_DIR, rid + ".done")
+            _alert(win, "Claude MSIX", ["Checking Guard and Claude Desktop..."], "Please wait", C_WARN)
+            send({"cmd": "desktop", "id": rid})
+            message = "No reply. Check the tray before retrying."
+            deadline = time.monotonic() + 22
+            while time.monotonic() < deadline:
+                try:
+                    with open(reply) as f:
+                        data = json.load(f)
+                except FileNotFoundError:
+                    time.sleep(0.12)
+                    continue
+                try:
+                    os.remove(reply)
+                except OSError:
+                    pass
+                message = ("Proxy flag sent. Traffic and VPN use are unverified."
+                           if data.get("ok") else data.get("error", "Launch failed"))
+                break
+        _alert(win, "Claude MSIX", [message], "Press any key", C_WARN)
+        win.getch()
+    finally:
+        _restore_tick(win)
+
+
 def open_desktop(win, s):
+    if os.name == "nt":
+        return _msix_open(win, s)
     d = (s.get("apps") or {}).get("desktop") or {}
     if not d.get("installed"):
         return
@@ -809,7 +844,7 @@ def view(s, now):
     apps = s.get("apps") if isinstance(s.get("apps"), dict) else {}
     V.desk = apps.get("desktop") if isinstance(apps.get("desktop"), dict) else {}
     # Desktop earns a line only when there's a gap to act on.
-    V.desk_gap = bool(V.desk.get("running")) and V.desk.get("guarded") is not True
+    V.desk_gap = not V.desk.get("msix") and bool(V.desk.get("running")) and V.desk.get("guarded") is not True
     V.ag = agents_view(s)
     V.gate = usage_gate(s)
     V.raw = s
@@ -1310,7 +1345,9 @@ def p_guard(V, iw):
     ip = " · ".join(str(x) for x in (V.loc.get("ip"), V.loc.get("isp")) if x)
     if ip and not loc[1] and V.loc.get("status") in ("OK", "CACHED"):
         more.append(ln(_label("IP"), _dim(ip), act="recheck", prio=500))
-    if V.desk.get("installed") and not V.desk_gap:
+    if V.desk.get("msix"):
+        more.append(ln(_label("Desktop"), _dim(V.desk["msix"]), act="desktop", prio=450))
+    elif V.desk.get("installed") and not V.desk_gap:
         more.append(ln(_label("Desktop"),
                        _val("guarded", bold=False) if V.desk.get("running")
                        else _dim("not running"),
@@ -3173,7 +3210,7 @@ HELP = [
     ("a", "Scope — block ALL traffic, or Claude only"),
     ("c / p", "Country — open the picker to choose & pin a country"),
     ("w", "Keep awake — cycle off → lid-open → lid-closed"),
-    ("d", "Claude Desktop — open (or relaunch) through the guard"),
+    ("d", "Claude MSIX - launch with proxy flag" if os.name == "nt" else "Claude Desktop — open (or relaunch) through the guard"),
     ("W", "Claude on the web — claude.ai in a guarded window (its own Tower profile: sign in once)"),
     ("u / $", "Usage — plan detail, where the limit goes, local cost"),
     ("k", "Re-check your location right now"),
@@ -3460,6 +3497,8 @@ def procs_modal(win, s):
 
 def _desk_val(s):
     d = (s.get("apps") or {}).get("desktop") or {}
+    if os.name == "nt":
+        return d.get("msix", "restart")
     if not d.get("installed"):
         return "not installed"
     if not d.get("running"):
@@ -3482,6 +3521,8 @@ def _menu_note(key, s):
             return "needs Chrome, Brave, Edge or Chromium"
         return (f"claude.ai in a guarded {browser_name(w)} window — "
                 "its own Tower profile, sign in once")
+    if key == "desktop" and os.name == "nt":
+        return "Re-check MSIX and launch with proxy flag. VPN use unverified."
     if key == "desktop" and _desk_val(s) == "not installed":
         return "Claude Desktop isn't installed on this " + DEVICE
     if key == "desktop" and _desk_val(s) == "UNGUARDED":
@@ -3524,7 +3565,7 @@ def actions_menu(win):
                 ("keepawake", f"Keep the {DEVICE} awake",
                  {"idle": "lid open", "clamshell": "lid-closed ok"}.get(
                      ka.get("mode", "off"), "off")),
-                ("desktop", ("Relaunch Claude Desktop through the guard"
+                ("desktop", ("Open Claude Desktop with Tower proxy" if os.name == "nt" else "Relaunch Claude Desktop through the guard"
                              if _desk_val(s) == "UNGUARDED"
                              else "Open Claude Desktop through the guard"),
                  _desk_val(s)),
@@ -3621,6 +3662,7 @@ def actions_menu(win):
                     send({"cmd": "keepawake", "on": nxt != "off", "mode": nxt})
                 elif key == "desktop":
                     open_desktop(win, s)
+                    win.timeout(300)
                 elif key == "web":
                     open_web(s)
                 elif key == "recheck":
