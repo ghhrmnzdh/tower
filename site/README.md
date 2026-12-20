@@ -87,20 +87,36 @@ itself is.
   retry budget, the fd limit and the reset rule, the quit relay). The night is
   illustrative; the before/after figures are Tower's real limits and
   timeouts. A fix's story reads in the caption under the figure, never over it.
-- **Accounts is a strip that fills once.** `#accounts` shows the top of the
-  popover with two Claude accounts side by side (Personal · Max 20× as `c`,
-  Work · Team as `cw`), each with its session ring, week bar, reset times and
-  its own agents from the working day. It is plain HTML and CSS: the card's
-  reveal (`.in`) draws the rings and bars to their value with one transition
-  each, no loop, and Reduce Motion or `?motion=calm` shows it filled. A
-  double-click renames an account, as it does in the app (empty brings the
-  derived name back). The emails are placeholders (`example.com`); keep them
-  that way. Below it, three steps and the alias line most people already
-  have. Behavior it describes lives in `docs/ACCOUNTS.md`.
+- **What's new is three tiles.** `#new` sits before Accounts: multiple
+  accounts and Codex as two tiles that link down to their sections, and the
+  fixes of the coming update in one list, each credited to its contributor
+  and PR. It names no version ("Next update"); when the release ships, retitle
+  it or fold it away.
+- **Accounts is the popover, set by its own Settings.** `#accounts` shows the
+  menu bar item (the radar, then each account's monogram and its weekly %),
+  the top of the popover with two account cards (Personal · Max 20×, Work ·
+  Team; monogram discs in `AccountPalette`'s Lagoon and Iris), one agent list
+  where every row wears its account's monogram, and the two Settings pickers
+  ("Cards show", "Menu bar shows") live under it. Everything after the reveal
+  is state on `#accts`, read by CSS: `data-lims` (which limits the cards show:
+  Week by default, at least one), `data-mb` (icon only / session / week /
+  closest) and `data-filter` (a click on a card lists only its agents; again,
+  or "Clear", shows all). Max has no session window, so Personal never shows
+  one. No shell aliases and no emails appear in the replica, as in the app.
+  The numbers agree with the hero (Personal's week is the hero's 47%; Work's
+  72% sits past the 60% warning, so it is yellow). A double-click renames an
+  account (empty brings the derived name back). Below, three ways in: one
+  account changes nothing, Add account in Settings, or Tower finds an existing
+  `CLAUDE_CONFIG_DIR` login. Behavior lives in `docs/ACCOUNTS.md`.
+- **Codex sits in the same list.** `#codex` is the popover's agent rows
+  (`.pv-row`) with Claude and Codex together in start order; a Codex row wears
+  a plain terminal tile (Tower has no mark of its own for it) and no account.
+  The copy keeps to what ships: read-only from Codex's own logs, never
+  steered, and the Codex fence opt-in, for a Codex opened from Tower.
 - **Contributors are real.** `#people` names everyone in GitHub's contributor
   list, with the avatar GitHub serves (saved here, no third-party origin) and
   what they built. Add a card when a new contributor lands (the grid holds
-  five across, and the "You?" card closes the row).
+  four across, and the "You?" card, two wide, closes the last row).
 - **The platforms are logos.** macOS, Linux and Windows marks (`macos`, `tux`,
   `windows` in the symbol set) sit on the install tabs, the hero, the platform
   cards and a small constellation wired to the one daemon.

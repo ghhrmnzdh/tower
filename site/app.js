@@ -746,28 +746,69 @@ TW.tuiDOM = tuiDOM;
 }
 
 /* ── accounts: the strip fills once as it rises (CSS, keyed on .in from the
-   reveal); a double-click renames an account, as it does in the app ── */
+   reveal). After that it is all state on #accts, as in the app: a click on a
+   card lists only its agents (again, all of them); the Settings pickers say
+   which limits the cards show (data-lims, at least one) and what the menu
+   bar shows (data-mb); a double-click renames an account ── */
 {
   const ac = $('#accts');
   if (ac) {
     if (REDUCE) ac.classList.add('calm');
+    const cards = $$('.ac-card', ac);
+    const filter = slot => {
+      ac.classList.add('live');
+      if (slot == null || ac.dataset.filter === slot) delete ac.dataset.filter; else ac.dataset.filter = slot;
+      cards.forEach(c => c.setAttribute('aria-pressed', String(ac.dataset.filter === c.dataset.slot)));
+    };
+    let pend = 0;
+    cards.forEach(c => {
+      c.addEventListener('click', e => {
+        if (c.querySelector('[contenteditable=true]')) return;
+        clearTimeout(pend);
+        if (e.target.closest('.ac-nm')) pend = setTimeout(() => filter(c.dataset.slot), 260);   /* a double-click is a rename, not two filters */
+        else filter(c.dataset.slot);
+      });
+      c.addEventListener('keydown', e => {
+        if (e.target !== c || (e.key !== 'Enter' && e.key !== ' ')) return;
+        e.preventDefault(); filter(c.dataset.slot);
+      });
+    });
+    const pill = $('.ac-pill', ac);
+    if (pill) pill.addEventListener('click', () => filter(null));
+    const lims = $$('[data-lim]', $('.ac-set', ac) || ac).filter(x => x.tagName === 'BUTTON');
+    lims.forEach(bt => bt.addEventListener('click', () => {
+      const on = bt.getAttribute('aria-pressed') !== 'true';
+      if (!on && lims.filter(x => x.getAttribute('aria-pressed') === 'true').length < 2) return;   /* at least one limit stays on */
+      bt.setAttribute('aria-pressed', String(on));
+      ac.dataset.lims = lims.filter(x => x.getAttribute('aria-pressed') === 'true').map(x => x.dataset.lim).join(' ');
+    }));
+    const mbs = $$('[data-mbv]', ac);
+    mbs.forEach(bt => bt.addEventListener('click', () => {
+      ac.dataset.mb = bt.dataset.mbv;
+      mbs.forEach(x => x.setAttribute('aria-pressed', String(x === bt)));
+    }));
     $$('.ac-nm', ac).forEach(n => {
-      const av = $('.ac-av', n.closest('.ac-card'));
+      const slot = n.closest('.ac-card').dataset.slot;
+      const avs = $$(`[data-slot="${slot}"] .ac-av, .ac-av.sm`, ac).filter(a => a.classList.contains('sm') ? a.closest('[data-acct]')?.dataset.acct === slot : true);
+      const pillName = $(`.ac-pill b[data-pill="${slot}"]`, ac);
       let was = '';
       const done = keep => {
         if (n.contentEditable !== 'true') return;
         n.contentEditable = 'false';
         const v = n.textContent.replace(/\s+/g, ' ').trim().slice(0, 24);
         n.textContent = keep ? (v || n.dataset.name) : was;   /* empty brings the derived name back */
-        if (av) av.textContent = ([...n.textContent][0] || '').toUpperCase();
+        const m = ([...n.textContent][0] || '').toUpperCase();
+        avs.forEach(a => { a.textContent = m; });
+        if (pillName) pillName.textContent = n.textContent;
         getSelection().removeAllRanges();
       };
       n.addEventListener('dblclick', () => {
+        clearTimeout(pend);
         if (n.contentEditable === 'true') return;
         was = n.textContent; n.contentEditable = 'true'; n.focus();
         const r = document.createRange(); r.selectNodeContents(n); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
       });
-      n.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); done(true); } else if (e.key === 'Escape') { e.preventDefault(); done(false); } });
+      n.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); done(true); } else if (e.key === 'Escape') { e.preventDefault(); done(false); } });
       n.addEventListener('blur', () => done(true));
     });
   }
