@@ -51,6 +51,8 @@ IS_WINDOWS = os.name == "nt"
 IS_LINUX = sys.platform.startswith("linux")
 if IS_WINDOWS:
     import _win
+    import tower_msix
+    threading.Thread(target=tower_msix._probe, daemon=True).start()
 else:
     import fcntl
 if IS_LINUX:
@@ -1829,7 +1831,7 @@ def apps_snapshot(state, agents):
     cdx = found["codex"]
     browser = next(((a, n) for a, n in WEB_BROWSERS if os.path.isdir(a)), None)
     return {
-        "desktop": {"installed": _first_existing(DESKTOP_APPS) is not None,
+        "desktop": tower_msix.snapshot() if IS_WINDOWS else {"installed": _first_existing(DESKTOP_APPS) is not None,
                     "running": bool(desk),
                     "guarded": (all(flag in d["args"] for d in desk)
                                 if desk else None),
@@ -1857,6 +1859,8 @@ def open_desktop(state, agents, relaunch=False):
     """Open Claude Desktop through the guard. Running unguarded → only on an
     explicit relaunch: SIGTERM (Electron quits cleanly, like ⌘Q), wait, reopen
     with the flag. Never quits it on its own, never asks for Automation."""
+    if IS_WINDOWS:
+        return tower_msix.launch(state, proxy_is_up, _proxy_flag)
     app = _first_existing(DESKTOP_APPS)
     if not app:
         return {"ok": False, "error": "Claude Desktop isn't installed"}
