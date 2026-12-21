@@ -354,43 +354,18 @@
   <div class="wrap">
     <div class="head c"><span class="kicker rv"><i data-sf="bolt"></i>Faster every release</span>
       <h2 class="rv d1">Lighter with every version.</h2>
-      <p class="lede rv d2">3.1 ran warm after a long day. 4.0 worked only on what changed. 4.1 makes the quiet hours nearly free, and the next release goes after what is left.</p></div>
-    <div class="card spd rv d2" id="spd" data-v="31">
+      <p class="lede rv d2">3.1 ran warm after a long day. 4.0 worked only on what changed. 4.1 makes the quiet hours nearly free, and the next brings agent status six times sooner.</p></div>
+    <div class="card spd rv d2" id="spd">
       <div class="spd-hd">
-        <div class="spd-big"><span class="spd-k"><span data-v="31">Usage refresh</span><span data-v="40">Usage refresh</span><span data-v="41">Usage refresh</span><span data-v="nx">Next release · agent status</span></span>
+        <div class="spd-big"><span class="spd-k"></span>
           <div class="spd-x" dir="ltr"><span class="spd-n">1</span><em>×</em></div>
-          <span class="spd-s"><span data-v="31">the 3.1 baseline</span><span data-v="40">faster than 3.1</span><span data-v="41">faster than 3.1, when nothing changed</span><span data-v="nx">faster agent status, hook to screen</span></span></div>
-        <div class="spd-tabs" role="tablist" aria-label="Release" dir="ltr"><i class="th"></i><button type="button" role="tab" data-v="31">3.1</button><button type="button" role="tab" data-v="40">4.0</button><button type="button" role="tab" data-v="41">4.1</button><button type="button" role="tab" data-v="nx">Next</button></div>
+          <span class="spd-s"></span></div>
+        <div class="spd-tabs" role="tablist"><i class="th"></i></div>
       </div>
-      <div class="spd-ch" dir="ltr" data-unit="ms" data-pts="31:500:~500 ms,40:11:~11 ms,41:1.1:1.1 ms,nx:1.1:unchanged"></div>
-      <div class="spd-pn">
-        <div class="spd-p" data-v="31">
-          <div class="spd-st"><i data-sf="cpu"></i><b data-n="17.3" data-f="{}%">17.3%</b><span>daemon CPU</span></div>
-          <div class="spd-st"><i data-sf="memory"></i><b data-n="156" data-f="{} MB">156 MB</b><span>memory</span></div>
-          <div class="spd-st"><i data-sf="speed"></i><b data-n="500" data-f="~{} ms">~500 ms</b><span>usage refresh</span></div>
-          <div class="spd-st"><i data-sf="laptop"></i><b data-n="38" data-f="~{}%">~38%</b><span>app CPU, long session</span></div>
-          <p>Every transcript, re-read every second. 15,751 of the 16,036 were its own usage probes.</p></div>
-        <div class="spd-p" data-v="40">
-          <div class="spd-st"><i data-sf="cpu"></i><b data-n="1.5" data-f="{}%">1.5%</b><span>daemon CPU</span><em>11.5× less</em></div>
-          <div class="spd-st"><i data-sf="memory"></i><b data-n="28" data-f="{} MB">28 MB</b><span>memory</span><em>5.6× less</em></div>
-          <div class="spd-st"><i data-sf="speed"></i><b data-n="11" data-f="~{} ms">~11 ms</b><span>usage refresh</span><em>45× faster</em></div>
-          <div class="spd-st"><i data-sf="laptop"></i><b data-n="8" data-f="~{}%">~8%</b><span>app CPU, long session</span><em>~0% closed</em></div>
-          <p>Works only on what changed: its own probes are skipped, and a file that grew is read from where it left off. Agent status arrives through hooks in about 70 ms.</p></div>
-        <div class="spd-p" data-v="41">
-          <div class="spd-st"><i data-sf="speed"></i><b data-n="1.1" data-f="{} ms">1.1 ms</b><span>usage refresh, nothing changed</span><em>11× less than 4.0</em></div>
-          <div class="spd-st"><i data-sf="doc"></i><b data-n="2.3" data-f="{}×">2.3×</b><span>faster status file</span><em>new</em></div>
-          <div class="spd-st"><i data-sf="radio"></i><b data-n="2" data-f="{}×">2×</b><span>faster hook handling</span><em>new</em></div>
-          <div class="spd-st"><i data-sf="shieldline"></i><b class="w">Self-healing</b><span>a crashed loop restarts</span><em>new</em></div>
-          <p>4.0 code against 4.1 code, same Mac, same transcripts. And it holds up for weeks: a crashed background loop restarts, a bad command file is skipped, and the log rolls over at 4 MB.</p></div>
-        <div class="spd-p" data-v="nx">
-          <div class="spd-st"><i data-sf="radio"></i><b data-n="11" data-f="{} ms">11 ms</b><span>hook to screen</span><em>6× faster</em></div>
-          <div class="spd-st"><i data-sf="cpu"></i><b data-n="0.31" data-f="{} ms">0.31 ms</b><span>agent process scan</span><em>4× faster</em></div>
-          <div class="spd-st"><i data-sf="bolt"></i><b data-n="0.26" data-f="{} ms">0.26 ms</b><span>CPU per hook</span><em>2.3× less</em></div>
-          <div class="spd-st"><i data-sf="moonzzz"></i><b data-n="0.4" data-f="{} s/min">0.4 s/min</b><span>idle CPU</span><em>1.25× less</em></div>
-          <p>The next release's code against 4.1, same Mac: agent status reaches the screen six times sooner, and idle work drops by a fifth. CPU while agents stream is unchanged: the relay already sits near the operating system's floor.</p></div>
-      </div>
+      <div class="spd-bars" dir="ltr"></div>
+      <div class="spd-rel"><div data-v="31"><b dir="ltr">3.1</b><span>Re-read every transcript, every second.</span></div><div data-v="40"><b dir="ltr">4.0</b><span>Works only on what changed.</span></div><div data-v="41"><b dir="ltr">4.1</b><span>Quiet hours nearly free, and it heals itself.</span></div><div data-v="nx"><b dir="ltr">Next</b><span>Agent status six times sooner.</span></div></div>
     </div>
-    <p class="small rv" style="text-align:center;margin-top:22px">Every figure measured on the same Mac. The chart's scale is logarithmic: each line down is ten times less work.</p>
+    <p class="small rv" style="text-align:center;margin-top:22px">Bars are drawn to scale. Each comparison was measured side by side on the same Mac.</p>
   </div>
 </section>
 

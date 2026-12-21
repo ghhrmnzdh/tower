@@ -1128,96 +1128,89 @@ function dashHTML() {
   const mp = $('#macThumb'); if (mp) { mp.innerHTML = popoverHTML({ cls: 'still' }); restPopover(wirePopover($('.pv', mp))); }
 }
 
-/* ── 10 · faster, release by release ──
-   The headline ratio counts to the picked release, the switch's thumb
-   springs to it, the chart (log scale: each grid line down is ten times less
-   work) lights its point, and that release's figures rise and count up. On
-   first sight it plays 3.1 → 4.0 → 4.1 once and rests on the current
-   release; a tap takes over. Animations run only while the card is seen. */
+/* ── 10 · faster, to scale ──
+   One metric at a time, every release that measured it as a bar drawn to
+   scale. On each switch every bar starts at the oldest release's length and
+   collapses to its own, its number counting down with it, so the distance
+   is felt, not read off an axis. The headline is first ÷ last. It steps
+   through the metrics while on screen; a tap takes over. Reduce Motion
+   shows each metric settled. */
 {
   const card = $('#spd');
   if (card) {
-    const ORDER = ['31', '40', '41', 'nx'];
-    const BIG = { 31: [1, ''], 40: [45, ''], 41: [450, '~'], nx: [6, ''] };   /* Next: hook to screen, 66 → 11 ms, measured */
-    const ch = $('.spd-ch', card), tabs = $$('.spd-tabs button', card), th = $('.spd-tabs .th', card);
-    const pts = ch.dataset.pts.split(',').map(s => { const [v, n, l] = s.split(':'); return { v, n: n ? +n : null, l }; });
-    /* the chart */
-    const W = 1000, H = 250, L = 74, R = 40, T = 36, B = 46, lo = Math.log10(0.1), hi = Math.log10(1000);
-    const X = i => L + 46 + i * ((W - L - R - 92) / (pts.length - 1));
-    const Y = n => T + (hi - Math.log10(n)) / (hi - lo) * (H - T - B);
-    const known = pts.filter(p => p.n != null);
-    const P = known.map((p, i) => [X(i), Y(p.n)]);
-    let d = `M${P[0][0]},${P[0][1]}`;
-    for (let i = 1; i < P.length; i++) { const mx = (P[i - 1][0] + P[i][0]) / 2; d += ` C${mx},${P[i - 1][1]} ${mx},${P[i][1]} ${P[i][0]},${P[i][1]}`; }
-    const base = H - B, last = P[P.length - 1], nxX = X(pts.length - 1);
-    const grid = [[1000, '1 s'], [100, '100 ms'], [10, '10 ms'], [1, '1 ms'], [0.1, '0.1 ms']]
-      .map(([n, t]) => `<line class="gl" x1="${L}" x2="${W - R}" y1="${Y(n)}" y2="${Y(n)}"/><text class="gt" x="${L - 12}" y="${Y(n) + 4}" text-anchor="end">${t}</text>`).join('');
-    const pg = (p, i) => {
-      const x = X(i), y = p.n != null ? Y(p.n) : last[1];   /* Next sits level: no gain is drawn before one is measured */
-      return `<g class="pg${p.n == null ? ' nx' : ''}" data-v="${p.v}" style="--i:${i}"><line class="gd" x1="${x}" x2="${x}" y1="${y + 8}" y2="${base}"/>
-        <circle class="hl" cx="${x}" cy="${y}" r="7"/><circle class="dt" cx="${x}" cy="${y}" r="6"/>
-        <text class="vl" x="${x}" y="${y - 18}">${p.n != null ? p.l : '?'}</text><text class="xl" x="${x}" y="${H - 14}">${$(`.spd-tabs button[data-v="${p.v}"]`, card).textContent}</text></g>`;
-    };
-    ch.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Usage refresh per release, log scale: ${known.map(p => (p.v === 'nx' ? 'next' : p.v.split('').join('.')) + ' ' + p.l).join(', ')}">
-      <defs><linearGradient id="spdA" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".16"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
-      <linearGradient id="spdN" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity=".1"/></linearGradient></defs>
-      ${grid}<path class="ar" d="${d} L${last[0]},${base} L${P[0][0]},${base} Z" fill="url(#spdA)"/>
-      <path class="nxl" d="M${last[0]},${last[1]} L${nxX},${last[1]}" stroke="url(#spdN)"/>
-      <path class="ln" d="${d}" pathLength="1"/>${pts.map(pg).join('')}</svg>`;
-    const groups = $$('.pg', ch);
-    /* the figures */
-    const panels = $$('.spd-p', card), subs = $$('.spd-s > span, .spd-k > span', card), bigN = $('.spd-n', card), bigX = $('.spd-x', card);
-    panels.forEach(p => [...p.children].forEach((c, i) => c.style.setProperty('--i', i)));
-    const put = (f, v, dp) => f.replace('{}', v.toFixed(dp));
-    const dps = n => (String(n).split('.')[1] || '').length;
-    let gen = 0;   /* a newer pick retires every count still running */
-    const tween = (ms, fn) => { const g = gen, t0 = performance.now(); const st = t => { if (g !== gen) return; const k = Math.min(1, (t - t0) / ms); fn(1 - Math.pow(1 - k, 4)); if (k < 1) requestAnimationFrame(st); }; requestAnimationFrame(st); };
-    let shown = '1';
-    const pick = (v, anim = true) => {
-      gen++; card.dataset.v = v;
-      const bt = tabs.find(b => b.dataset.v === v);
-      tabs.forEach(b => { b.setAttribute('aria-selected', String(b === bt)); b.tabIndex = b === bt ? 0 : -1; });
-      th.style.width = bt.offsetWidth + 'px'; th.style.transform = `translateX(${bt.offsetLeft - 4}px)`;
-      groups.forEach(g => g.classList.toggle('on', g.dataset.v === v));
-      subs.forEach(s => s.classList.toggle('on', s.dataset.v === v));
-      panels.forEach(p => p.classList.toggle('on', p.dataset.v === v));
-      const [to, pre] = BIG[v];
-      if (to == null) { bigN.textContent = '—'; shown = '—'; }
-      else {
-        const from = parseFloat(shown) || 0;
-        if (!anim || REDUCE) setText(bigN, pre + to); else tween(900, k => setText(bigN, pre + Math.round(from + (to - from) * k)));
-        shown = String(to);
-      }
-      const p = panels.find(x => x.dataset.v === v);
-      $$('b[data-n]', p).forEach(b => {
-        const n = +b.dataset.n, f = b.dataset.f, dp = dps(b.dataset.n);
-        if (!anim || REDUCE) return setText(b, put(f, n, dp));
-        tween(1000, k => setText(b, put(f, n * k, dp)));
+    const FA = document.documentElement.lang === 'fa';
+    const tx = a => FA ? a[1] : a[0];
+    const VER = { 31: '3.1', 40: '4.0', 41: '4.1', nx: FA ? 'بعدی' : 'Next' };
+    /* every number here was measured side by side on the same Mac */
+    const M = [
+      { t: ['Usage refresh', 'به‌روزرسانی مصرف'], s: ['faster usage refresh, 3.1 to 4.1', 'به‌روزرسانی سریع‌تر مصرف، از 3.1 تا 4.1'],
+        rows: [['31', 500, '~{} ms'], ['40', 11, '~{} ms'], ['41', 1.1, '{} ms']] },
+      { t: ['Daemon CPU', 'CPU دیمن'], s: ['less daemon CPU, 3.1 to 4.0', 'CPU کمتر برای دیمن، از 3.1 تا 4.0'],
+        rows: [['31', 17.3, '{}%'], ['40', 1.5, '{}%']] },
+      { t: ['Memory', 'حافظه'], s: ['less memory, 3.1 to 4.0', 'حافظهٔ کمتر، از 3.1 تا 4.0'],
+        rows: [['31', 156, '{} MB'], ['40', 28, '{} MB']] },
+      { t: ['Agent status', 'وضعیت ایجنت'], s: ['faster from hook to screen, 4.1 to next', 'رسیدن سریع‌تر از هوک تا صفحه، از 4.1 تا نسخهٔ بعد'],
+        rows: [['31', null, ['guessed from transcripts', 'از روی گفت‌وگوها حدس زده می‌شد']], ['41', 66, '{} ms'], ['nx', 11, '{} ms']] },
+      { t: ['Process scan', 'اسکن پروسه‌ها'], s: ['faster process scan, 3.1 to next', 'اسکن سریع‌تر پروسه‌ها، از 3.1 تا نسخهٔ بعد'],
+        rows: [['31', 35, '~{} ms'], ['41', 1.35, '{} ms'], ['nx', 0.31, '{} ms']] },
+    ];
+    const ratio = r => r >= 100 ? '~' + Math.floor(r / 10) * 10 : r >= 20 ? String(Math.round(r)) : String(Math.round(r * 10) / 10);
+    const dp = n => (String(n).split('.')[1] || '').length;
+    const tabs = $('.spd-tabs', card), th = $('.th', tabs), bars = $('.spd-bars', card), rel = $$('.spd-rel > div', card);
+    const K = $('.spd-k', card), S = $('.spd-s', card), N = $('.spd-n', card);
+    tabs.insertAdjacentHTML('beforeend', M.map((m, i) => `<button type="button" role="tab" data-i="${i}">${tx(m.t)}</button>`).join(''));
+    const btns = $$('button', tabs);
+    /* the headline counts; every count belongs to the pick that started it */
+    let gen = 0;
+    const tween = (ms, fn) => { const g = gen, t0 = performance.now(); const st = t => { if (g !== gen) return; const k = Math.min(1, (t - t0) / ms); fn(1 - Math.pow(1 - k, 4), k); if (k < 1) requestAnimationFrame(st); }; requestAnimationFrame(st); };
+    let cur = -1;
+    const pick = (i, anim = true) => {
+      gen++; cur = i;
+      const m = M[i], live = anim && !REDUCE, nums = m.rows.filter(r => r[1] != null);
+      const top = nums[0][1], last = nums[nums.length - 1][1], R = top / last;
+      btns.forEach(b => { const on = +b.dataset.i === i; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; });
+      const bt = btns[i]; th.style.width = bt.offsetWidth + 'px'; th.style.transform = `translateX(${bt.offsetLeft - 4}px)`;
+      setText(K, tx(m.t)); setText(S, tx(m.s));
+      rel.forEach(r => r.classList.toggle('on', m.rows.some(x => x[0] === r.dataset.v)));
+      /* the bars, each starting at the oldest release's length */
+      bars.innerHTML = m.rows.map(([v, n, f], j) => n == null
+        ? `<div class="spd-row gs" style="--j:${j}"><b>${VER[v]}</b><span class="spd-gs">${tx(f)}</span><span></span><span></span></div>`
+        : `<div class="spd-row${j === m.rows.length - 1 ? ' lead' : ''}${n === top ? ' base' : ''}" style="--j:${j};--w:${Math.max(.45, n / top * 100).toFixed(2)}"><b>${VER[v]}</b><span class="spd-tr"><i></i></span><span class="spd-v">${f.replace('{}', n)}</span><em>${n === top ? (FA ? 'مبدأ' : 'baseline') : ratio(top / n) + '×'}</em></div>`).join('');
+      const rows = $$('.spd-row:not(.gs)', bars);
+      if (!live) { bars.classList.add('set'); setText(N, ratio(R)); return; }
+      bars.classList.remove('set'); void bars.offsetWidth;   /* every bar at full length… */
+      requestAnimationFrame(() => bars.classList.add('set'));   /* …then down to its own */
+      rows.forEach((r, j) => {
+        const v = $('.spd-v', r), row = nums[j], n = row[1], f = row[2], d = dp(n);
+        if (n === top) return;
+        setTimeout(() => tween(1500, k => setText(v, f.replace('{}', (top + (n - top) * k).toFixed(k < 1 ? Math.min(d, 1) : d)))), 160 + j * 140);
       });
+      tween(1700, k => setText(N, k < 1 ? String(Math.max(1, Math.round(R * k))) : ratio(R)));
     };
-    /* first sight: play the releases once, then rest on the current one */
-    let auto = [], played = false;
-    const stopAuto = () => { auto.forEach(clearTimeout); auto = []; };
-    tabs.forEach(b => b.addEventListener('click', () => { stopAuto(); played = true; pick(b.dataset.v); }));
-    $('.spd-tabs', card).addEventListener('keydown', e => {
-      const i = ORDER.indexOf(card.dataset.v), k = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    /* first sight: walk the metrics; a tap takes over */
+    let user = false, timer = 0, seen = false;
+    btns.forEach(b => b.addEventListener('click', () => { user = true; clearInterval(timer); timer = 0; pick(+b.dataset.i); }));
+    tabs.addEventListener('keydown', e => {
+      const k = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
       if (!k) return;
-      e.preventDefault(); stopAuto(); played = true;
-      const v = ORDER[(i + k + ORDER.length) % ORDER.length]; pick(v); tabs.find(b => b.dataset.v === v).focus();
+      e.preventDefault(); user = true; clearInterval(timer); timer = 0;
+      const i = (cur + (FA ? -k : k) + M.length) % M.length; pick(i); btns[i].focus();
     });
-    if (REDUCE) { card.classList.add('calm', 'in'); played = true; }
-    requestAnimationFrame(() => pick(REDUCE ? '41' : '31', false));
-    document.fonts?.ready.then(() => pick(card.dataset.v, false));
-    addEventListener('resize', () => pick(card.dataset.v, false), { passive: true });
-    new IntersectionObserver(es => es.forEach(e => {
-      card.classList.toggle('vis', e.isIntersecting);
-      if (e.isIntersecting && !played) {
-        played = true;
-        auto = [setTimeout(() => pick('31'), 300), setTimeout(() => pick('40'), 1700), setTimeout(() => pick('41'), 3300)];
-      }
-    }), { threshold: .35 }).observe(card);
+    if (REDUCE) card.classList.add('calm');
+    requestAnimationFrame(() => pick(0, false));
+    document.fonts?.ready.then(() => { const bt = btns[cur]; if (!bt) return; th.style.width = bt.offsetWidth + 'px'; th.style.transform = `translateX(${bt.offsetLeft - 4}px)`; });
+    addEventListener('resize', () => { const bt = btns[cur]; if (bt) { th.style.width = bt.offsetWidth + 'px'; th.style.transform = `translateX(${bt.offsetLeft - 4}px)`; } }, { passive: true });
+    new IntersectionObserver(es => {
+      const v = es[0].isIntersecting;
+      card.classList.toggle('vis', v);
+      clearInterval(timer); timer = 0;
+      if (!v || REDUCE) return;
+      if (!seen) { seen = true; pick(0); }
+      if (!user) timer = setInterval(() => { if (!document.hidden) pick((cur + 1) % M.length); }, 5200);
+    }, { threshold: .35 }).observe(card);
   }
 }
+
 /* the constellation pulses only while it is on screen */
 {
   const o = $('.orbit');
