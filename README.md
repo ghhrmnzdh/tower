@@ -97,6 +97,14 @@ Windows has the daemon and dashboard as a
   background loop now restarts itself (with backoff) instead of dying silently;
   a malformed command file or an oversized hook request no longer stalls
   anything; `daemon.log` rolls over at 4 MB.
+- **A cancelled upload no longer holds every agent.** When Claude gave up on a
+  slow upload, Anthropic's reset of that connection was counted as a dropped
+  path, and a few of them held every agent. Only resets Claude didn't cause
+  count now.
+- **Your settings stay yours.** A settings file that can't be read is retried,
+  then restored from the last good copy, never silently swapped for defaults
+  (your fence country, keep-awake and routing come back as you left them).
+- **⌘W closes the dashboard**, and the country search reads from the left.
 - **The version is right.** Settings shows the app's real version, read from
   one place.
 

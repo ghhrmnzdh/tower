@@ -1128,86 +1128,34 @@ function dashHTML() {
   const mp = $('#macThumb'); if (mp) { mp.innerHTML = popoverHTML({ cls: 'still' }); restPopover(wirePopover($('.pv', mp))); }
 }
 
-/* ── 10 · faster, to scale ──
-   One metric at a time, every release that measured it as a bar drawn to
-   scale. On each switch every bar starts at the oldest release's length and
-   collapses to its own, its number counting down with it, so the distance
-   is felt, not read off an axis. The headline is first ÷ last. It steps
-   through the metrics while on screen; a tap takes over. Reduce Motion
-   shows each metric settled. */
+/* ── 10 · faster: before and after ──
+   Armed, every new line starts at the old one's full length; on first
+   sight it shrinks to its true share while the number counts down from the
+   old value. Once, then still. Reduce Motion shows them settled. */
 {
-  const card = $('#spd');
-  if (card) {
-    const FA = document.documentElement.lang === 'fa';
-    const tx = a => FA ? a[1] : a[0];
-    const VER = { 31: '3.1', 40: '4.0', 41: '4.1', nx: FA ? 'بعدی' : 'Next' };
-    /* every number here was measured side by side on the same Mac */
-    const M = [
-      { t: ['Usage refresh', 'به‌روزرسانی مصرف'], s: ['faster usage refresh, 3.1 to 4.1', 'به‌روزرسانی سریع‌تر مصرف، از 3.1 تا 4.1'],
-        rows: [['31', 500, '~{} ms'], ['40', 11, '~{} ms'], ['41', 1.1, '{} ms']] },
-      { t: ['Daemon CPU', 'CPU دیمن'], s: ['less daemon CPU, 3.1 to 4.0', 'CPU کمتر برای دیمن، از 3.1 تا 4.0'],
-        rows: [['31', 17.3, '{}%'], ['40', 1.5, '{}%']] },
-      { t: ['Memory', 'حافظه'], s: ['less memory, 3.1 to 4.0', 'حافظهٔ کمتر، از 3.1 تا 4.0'],
-        rows: [['31', 156, '{} MB'], ['40', 28, '{} MB']] },
-      { t: ['Agent status', 'وضعیت ایجنت'], s: ['faster from hook to screen, 4.1 to next', 'رسیدن سریع‌تر از هوک تا صفحه، از 4.1 تا نسخهٔ بعد'],
-        rows: [['31', null, ['guessed from transcripts', 'از روی گفت‌وگوها حدس زده می‌شد']], ['41', 66, '{} ms'], ['nx', 11, '{} ms']] },
-      { t: ['Process scan', 'اسکن پروسه‌ها'], s: ['faster process scan, 3.1 to next', 'اسکن سریع‌تر پروسه‌ها، از 3.1 تا نسخهٔ بعد'],
-        rows: [['31', 35, '~{} ms'], ['41', 1.35, '{} ms'], ['nx', 0.31, '{} ms']] },
-    ];
-    const ratio = r => r >= 100 ? '~' + Math.floor(r / 10) * 10 : r >= 20 ? String(Math.round(r)) : String(Math.round(r * 10) / 10);
-    const dp = n => (String(n).split('.')[1] || '').length;
-    const tabs = $('.spd-tabs', card), th = $('.th', tabs), bars = $('.spd-bars', card), rel = $$('.spd-rel > div', card);
-    const K = $('.spd-k', card), S = $('.spd-s', card), N = $('.spd-n', card);
-    tabs.insertAdjacentHTML('beforeend', M.map((m, i) => `<button type="button" role="tab" data-i="${i}">${tx(m.t)}</button>`).join(''));
-    const btns = $$('button', tabs);
-    /* the headline counts; every count belongs to the pick that started it */
-    let gen = 0;
-    const tween = (ms, fn) => { const g = gen, t0 = performance.now(); const st = t => { if (g !== gen) return; const k = Math.min(1, (t - t0) / ms); fn(1 - Math.pow(1 - k, 4), k); if (k < 1) requestAnimationFrame(st); }; requestAnimationFrame(st); };
-    let cur = -1;
-    const pick = (i, anim = true) => {
-      gen++; cur = i;
-      const m = M[i], live = anim && !REDUCE, nums = m.rows.filter(r => r[1] != null);
-      const top = nums[0][1], last = nums[nums.length - 1][1], R = top / last;
-      btns.forEach(b => { const on = +b.dataset.i === i; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; });
-      const bt = btns[i]; th.style.width = bt.offsetWidth + 'px'; th.style.transform = `translateX(${bt.offsetLeft - 4}px)`;
-      setText(K, tx(m.t)); setText(S, tx(m.s));
-      rel.forEach(r => r.classList.toggle('on', m.rows.some(x => x[0] === r.dataset.v)));
-      /* the bars, each starting at the oldest release's length */
-      bars.innerHTML = m.rows.map(([v, n, f], j) => n == null
-        ? `<div class="spd-row gs" style="--j:${j}"><b>${VER[v]}</b><span class="spd-gs">${tx(f)}</span><span></span><span></span></div>`
-        : `<div class="spd-row${j === m.rows.length - 1 ? ' lead' : ''}${n === top ? ' base' : ''}" style="--j:${j};--w:${Math.max(.45, n / top * 100).toFixed(2)}"><b>${VER[v]}</b><span class="spd-tr"><i></i></span><span class="spd-v">${f.replace('{}', n)}</span><em>${n === top ? (FA ? 'مبدأ' : 'baseline') : ratio(top / n) + '×'}</em></div>`).join('');
-      const rows = $$('.spd-row:not(.gs)', bars);
-      if (!live) { bars.classList.add('set'); setText(N, ratio(R)); return; }
-      bars.classList.remove('set'); void bars.offsetWidth;   /* every bar at full length… */
-      requestAnimationFrame(() => bars.classList.add('set'));   /* …then down to its own */
-      rows.forEach((r, j) => {
-        const v = $('.spd-v', r), row = nums[j], n = row[1], f = row[2], d = dp(n);
-        if (n === top) return;
-        setTimeout(() => tween(1500, k => setText(v, f.replace('{}', (top + (n - top) * k).toFixed(k < 1 ? Math.min(d, 1) : d)))), 160 + j * 140);
+  const pf = $('#spd');
+  if (pf && !REDUCE) {
+    const cards = $$('.pf-c', pf);
+    cards.forEach((c, j) => c.style.setProperty('--j', j));
+    pf.classList.add('arm');
+    const io = new IntersectionObserver(es => {
+      if (!es[0].isIntersecting) return;
+      io.disconnect();
+      void pf.offsetWidth;
+      pf.classList.add('go'); pf.classList.remove('arm');
+      cards.forEach((c, j) => {
+        const v = $('.pf-v', c), from = +c.dataset.from, to = +c.dataset.to;
+        const pre = v.textContent.startsWith('~') ? '~' : '', d = (String(to).split('.')[1] || '').length;
+        setText(v, pre + from);
+        setTimeout(() => {
+          const t0 = performance.now();
+          const st = t => { const k = Math.min(1, (t - t0) / 1600), e = 1 - Math.pow(1 - k, 4), x = from + (to - from) * e;
+            setText(v, pre + (k < 1 ? x.toFixed(x < 10 ? Math.max(d, 1) : 0) : String(to))); if (k < 1) requestAnimationFrame(st); };
+          requestAnimationFrame(st);
+        }, 250 + j * 90);
       });
-      tween(1700, k => setText(N, k < 1 ? String(Math.max(1, Math.round(R * k))) : ratio(R)));
-    };
-    /* first sight: walk the metrics; a tap takes over */
-    let user = false, timer = 0, seen = false;
-    btns.forEach(b => b.addEventListener('click', () => { user = true; clearInterval(timer); timer = 0; pick(+b.dataset.i); }));
-    tabs.addEventListener('keydown', e => {
-      const k = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-      if (!k) return;
-      e.preventDefault(); user = true; clearInterval(timer); timer = 0;
-      const i = (cur + (FA ? -k : k) + M.length) % M.length; pick(i); btns[i].focus();
-    });
-    if (REDUCE) card.classList.add('calm');
-    requestAnimationFrame(() => pick(0, false));
-    document.fonts?.ready.then(() => { const bt = btns[cur]; if (!bt) return; th.style.width = bt.offsetWidth + 'px'; th.style.transform = `translateX(${bt.offsetLeft - 4}px)`; });
-    addEventListener('resize', () => { const bt = btns[cur]; if (bt) { th.style.width = bt.offsetWidth + 'px'; th.style.transform = `translateX(${bt.offsetLeft - 4}px)`; } }, { passive: true });
-    new IntersectionObserver(es => {
-      const v = es[0].isIntersecting;
-      card.classList.toggle('vis', v);
-      clearInterval(timer); timer = 0;
-      if (!v || REDUCE) return;
-      if (!seen) { seen = true; pick(0); }
-      if (!user) timer = setInterval(() => { if (!document.hidden) pick((cur + 1) % M.length); }, 5200);
-    }, { threshold: .35 }).observe(card);
+    }, { threshold: .3 });
+    io.observe(pf);
   }
 }
 

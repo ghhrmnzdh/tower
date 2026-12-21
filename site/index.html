@@ -223,14 +223,15 @@
 <!-- ═════════════ what's new ═════════════ -->
 <section id="new">
   <div class="wrap">
-    <div class="head c"><span class="kicker rv"><i data-sf="sparkle"></i>Next update</span>
+    <div class="head c"><span class="kicker rv"><i data-sf="sparkle"></i>New in 4.1</span>
       <h2 class="rv d1">What's new.</h2>
-      <p class="lede rv d2">Every Claude account you use, in one tower. Codex beside Claude in the same list. And three fixes, two of them from the community.</p></div>
+      <p class="lede rv d2">Every Claude account you use, in one tower. Codex beside Claude in the same list. And four fixes, two of them from the community.</p></div>
     <div class="wn">
       <a class="card wn-big rv" href="#accounts"><span class="wn-ic"><i data-sf="people"></i></span><b>Multiple Claude accounts</b><p>One account works exactly as before. Add a second in one step, and every account gets its own card, its own limits and its own agents, all guarded.</p><span class="wn-go">See accounts<em aria-hidden="true">→</em></span></a>
       <a class="card wn-big rv d1" href="#agents"><span class="wn-ic"><i data-sf="term"></i></span><b>Codex, observed</b><p>Running Codex CLI sessions show up in the same agent list, read from Codex's own logs. Tower watches them and never steers them.</p><span class="wn-by"><img src="img/people/amirhsi.jpg" alt="" width="20" height="20" loading="lazy" decoding="async">Amir Hosseini · PR #5</span></a>
       <div class="card wn-fx rv d2">
         <div><i data-sf="power"></i><div><b>The main switch turns off again</b><span>It warns twice, with how many agents are working, and never blocks you. No need to quit Tower, and usage keeps showing.</span></div></div>
+        <div><i data-sf="shieldline"></i><div><b>A cancelled upload no longer holds every agent</b><span>When Claude gave up on a slow upload, the reset that followed counted as a dropped path and held all agents. Now only real drops count.</span></div></div>
         <div><i data-sf="key"></i><div><b>“Not signed in,” said plainly</b><span>Instead of “could not parse /usage output.”</span><span class="wn-by"><img src="img/people/mahdidavoodi7.jpg" alt="" width="20" height="20" loading="lazy" decoding="async">Mahdi Davoodi · PR #6</span></div></div>
         <div><i data-sf="windows"></i><div><b>Claude Desktop from the Microsoft Store</b><span>The Windows preview finds the Store (MSIX) install and opens it through the guard from the terminal dashboard.</span><span class="wn-by"><img src="img/people/silentmk1.jpg" alt="" width="20" height="20" loading="lazy" decoding="async">silentmk1 · PR #8</span></div></div>
       </div>
@@ -355,17 +356,45 @@
     <div class="head c"><span class="kicker rv"><i data-sf="bolt"></i>Faster every release</span>
       <h2 class="rv d1">Lighter with every version.</h2>
       <p class="lede rv d2">3.1 ran warm after a long day. 4.0 worked only on what changed. 4.1 makes the quiet hours nearly free, and the next brings agent status six times sooner.</p></div>
-    <div class="card spd rv d2" id="spd">
-      <div class="spd-hd">
-        <div class="spd-big"><span class="spd-k"></span>
-          <div class="spd-x" dir="ltr"><span class="spd-n">1</span><em>×</em></div>
-          <span class="spd-s"></span></div>
-        <div class="spd-tabs" role="tablist"><i class="th"></i></div>
+    <div class="pf" id="spd">
+      <div class="card pf-c rv d0" data-from="500" data-to="1.1">
+        <div class="pf-h"><span class="pf-l">Usage refresh</span><span class="pf-x"><b dir="ltr">~450×</b> faster</span></div>
+        <div class="pf-n" dir="ltr"><span class="pf-v">1.1</span><small>ms</small><i class="pf-t">4.1</i></div>
+        <div class="pf-w">was <s dir="ltr">~500 ms</s> <span>· 3.1</span></div>
+        <div class="pf-ln" dir="ltr"><div><span>3.1</span><i></i></div><div class="nw"><span>4.1</span><i style="--w:0.80"></i></div></div>
       </div>
-      <div class="spd-bars" dir="ltr"></div>
-      <div class="spd-rel"><div data-v="31"><b dir="ltr">3.1</b><span>Re-read every transcript, every second.</span></div><div data-v="40"><b dir="ltr">4.0</b><span>Works only on what changed.</span></div><div data-v="41"><b dir="ltr">4.1</b><span>Quiet hours nearly free, and it heals itself.</span></div><div data-v="nx"><b dir="ltr">Next</b><span>Agent status six times sooner.</span></div></div>
+      <div class="card pf-c rv d1" data-from="17.3" data-to="1.5">
+        <div class="pf-h"><span class="pf-l">Daemon CPU</span><span class="pf-x"><b dir="ltr">11.5×</b> less</span></div>
+        <div class="pf-n" dir="ltr"><span class="pf-v">1.5</span><small>%</small><i class="pf-t">4.0</i></div>
+        <div class="pf-w">was <s dir="ltr">17.3%</s> <span>· 3.1</span></div>
+        <div class="pf-ln" dir="ltr"><div><span>3.1</span><i></i></div><div class="nw"><span>4.0</span><i style="--w:8.67"></i></div></div>
+      </div>
+      <div class="card pf-c rv d2" data-from="156" data-to="28">
+        <div class="pf-h"><span class="pf-l">Memory</span><span class="pf-x"><b dir="ltr">5.6×</b> less</span></div>
+        <div class="pf-n" dir="ltr"><span class="pf-v">28</span><small>MB</small><i class="pf-t">4.0</i></div>
+        <div class="pf-w">was <s dir="ltr">156 MB</s> <span>· 3.1</span></div>
+        <div class="pf-ln" dir="ltr"><div><span>3.1</span><i></i></div><div class="nw"><span>4.0</span><i style="--w:17.95"></i></div></div>
+      </div>
+      <div class="card pf-c rv d0" data-from="38" data-to="8">
+        <div class="pf-h"><span class="pf-l">App CPU, long day</span><span class="pf-x"><b dir="ltr">~5×</b> less</span></div>
+        <div class="pf-n" dir="ltr"><span class="pf-v">~8</span><small>%</small><i class="pf-t">4.0</i></div>
+        <div class="pf-w">was <s dir="ltr">~38%</s> <span>· 3.1</span></div>
+        <div class="pf-ln" dir="ltr"><div><span>3.1</span><i></i></div><div class="nw"><span>4.0</span><i style="--w:21.05"></i></div></div>
+      </div>
+      <div class="card pf-c rv d1" data-from="66" data-to="11">
+        <div class="pf-h"><span class="pf-l">Agent status, hook to screen</span><span class="pf-x"><b dir="ltr">6×</b> faster</span></div>
+        <div class="pf-n" dir="ltr"><span class="pf-v">11</span><small>ms</small><i class="pf-t">Next</i></div>
+        <div class="pf-w">was <s dir="ltr">66 ms</s> <span>· 4.1</span></div>
+        <div class="pf-ln" dir="ltr"><div><span>4.1</span><i></i></div><div class="nw"><span>Next</span><i style="--w:16.67"></i></div></div>
+      </div>
+      <div class="card pf-c rv d2" data-from="1.35" data-to="0.31">
+        <div class="pf-h"><span class="pf-l">Process scan</span><span class="pf-x"><b dir="ltr">4.4×</b> faster</span></div>
+        <div class="pf-n" dir="ltr"><span class="pf-v">0.31</span><small>ms</small><i class="pf-t">Next</i></div>
+        <div class="pf-w">was <s dir="ltr">1.35 ms</s> <span>· 4.1</span></div>
+        <div class="pf-ln" dir="ltr"><div><span>4.1</span><i></i></div><div class="nw"><span>Next</span><i style="--w:22.96"></i></div></div>
+      </div>
     </div>
-    <p class="small rv" style="text-align:center;margin-top:22px">Bars are drawn to scale. Each comparison was measured side by side on the same Mac.</p>
+    <p class="small rv" style="text-align:center;margin-top:22px">Each pair measured side by side on the same Mac. The lines are drawn to scale.</p>
   </div>
 </section>
 
