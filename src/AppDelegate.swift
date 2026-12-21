@@ -40,10 +40,47 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var dangerPin: AnyCancellable?
     lazy var notifier = Notifier(model: model)
 
+    /// A menu-bar app has no menu bar of its own, so without a main menu the
+    /// dashboard ignored ⌘W and its text fields ignored ⌘C/⌘V. This menu is never
+    /// shown (an accessory app owns no menu bar); it only carries the standard key
+    /// equivalents to the key window. There is deliberately no Quit (⌘Q): quitting
+    /// turns the guard off, which is double-confirmed from the popover only.
+    static func keyMenu() -> NSMenu {
+        func item(_ title: String, _ action: Selector, _ key: String,
+                  _ mods: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            i.keyEquivalentModifierMask = mods
+            return i
+        }
+        func sub(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
+            let m = NSMenu(title: title)
+            items.forEach(m.addItem)
+            let top = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            top.submenu = m
+            return top
+        }
+        let main = NSMenu()
+        main.addItem(sub("Tower", []))
+        main.addItem(sub("Edit", [
+            item("Undo", Selector(("undo:")), "z"),
+            item("Redo", Selector(("redo:")), "z", [.command, .shift]),
+            item("Cut", #selector(NSText.cut(_:)), "x"),
+            item("Copy", #selector(NSText.copy(_:)), "c"),
+            item("Paste", #selector(NSText.paste(_:)), "v"),
+            item("Select All", #selector(NSText.selectAll(_:)), "a"),
+        ]))
+        main.addItem(sub("Window", [
+            item("Close Window", #selector(NSWindow.performClose(_:)), "w"),
+            item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+        ]))
+        return main
+    }
+
     func applicationDidFinishLaunching(_ note: Notification) {
         registerBundledFonts()                  // JetBrains Mono, before any UI
         UserDefaults.standard.register(defaults: PopPref.defaults)
         NSApp.setActivationPolicy(.accessory)   // menubar agent, no dock icon
+        NSApp.mainMenu = Self.keyMenu()         // ⌘W, ⌘M and the edit keys, for the dashboard
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.action = #selector(togglePopover)

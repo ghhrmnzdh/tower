@@ -326,7 +326,7 @@ function treeHTML(subs, more, base) {
 }
 function rowHTML(a, key) {
   return `<div class="pv-row" data-row="${key}"><div class="r1"><div class="gl" data-mark="${a.tier}"></div><div class="col">
-    <div class="ln"><span class="nm">${a.name}</span><span class="mm">${a.meta}</span>${a.warn ? `<span class="wn">${sym('warn')}</span>` : ''}<span class="ck" data-turn="${a.turn}">${elapsed(a.turn)}</span></div>
+    <div class="ln"><span class="nm">${a.name}</span>${a.av || ''}<span class="mm">${a.meta}</span>${a.warn ? `<span class="wn">${sym('warn')}</span>` : ''}<span class="ck" data-turn="${a.turn}">${elapsed(a.turn)}</span></div>
     <div class="ln">${a.tooling ? spinner : ''}<span class="act${a.tooling ? ' shim' : ''}">${a.act}</span><span class="tl">${fmt(a.tools)} tools</span></div></div></div>
     ${a.subs ? treeHTML(a.subs, a.more) : ''}</div>`;
 }
@@ -337,7 +337,7 @@ const NY = {
 function nyHTML(a, kind, sub, agoS) {
   const [s, c] = NY[kind];
   const icon = s ? `<span class="sy" style="color:${c}">${sym(s)}</span>` : `<span class="sy done"><svg viewBox="0 0 16 16" width="16" height="16"><circle cx="8" cy="8" r="7.25" fill="none" stroke="var(--green)" stroke-width="1.5"/><path class="ckp" d="M4.2 8.6l2.9 2.9 5-6.4" fill="none" stroke="var(--green)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></svg></span>`;
-  return `<div class="pv-row ny" data-ny="${kind}">${icon}<div class="col"><div class="ln"><span class="nm">${a.name}</span><span class="mm">${a.meta}</span></div><div class="ln"><span class="act">${sub}</span></div></div><span class="ago">${agoS}</span></div>`;
+  return `<div class="pv-row ny" data-ny="${kind}">${icon}<div class="col"><div class="ln"><span class="nm">${a.name}</span>${a.av || ''}<span class="mm">${a.meta}</span></div><div class="ln"><span class="act">${sub}</span></div></div><span class="ago">${agoS}</span></div>`;
 }
 function ringSVG(f, warn) {
   const r = 14.75, c = 2 * Math.PI * r, tint = warn || 'rgb(255 255 255/.92)';
@@ -745,18 +745,117 @@ TW.tuiDOM = tuiDOM;
   }
 }
 
-/* ── accounts: the strip fills once as it rises (CSS, keyed on .in from the
-   reveal). After that it is all state on #accts, as in the app: a click on a
-   card lists only its agents (again, all of them); the Settings pickers say
-   which limits the cards show (data-lims, at least one) and what the menu
-   bar shows (data-mb); a double-click renames an account ── */
+/* ── accounts: the real popover with two accounts, under its menu bar item.
+   It drops from the item as it rises (CSS on .in), the meters and the menu bar
+   numbers count up together and tint at the app's thresholds, and then it
+   stays live: clocks tick, the working marks turn, activity changes hands.
+   All state on #accts, as in the app: a click on a card lists only its agents
+   (again, all of them); the Settings pickers say which limits the cards show
+   (data-lims, at least one; a plan without a picked window shows its first)
+   and what the menu bar shows (data-mb); a double-click renames an account.
+   The names are fictional, like everything on this page. ── */
 {
-  const ac = $('#accts');
-  if (ac) {
+  const ac = $('#accts'), stage = $('#acStage');
+  if (ac && stage) {
     if (REDUCE) ac.classList.add('calm');
-    const cards = $$('.ac-card', ac);
+    const ACC = [
+      { name: 'Personal', plan: 'Max 20×', lims: { week: [47, '2d 4h'], fable: [22, '2d 4h'] }, foot: [2, 1] },
+      { name: 'Work', plan: 'Team', lims: { session: [18, '4h 02m'], week: [72, '5d 1h'], fable: [31, '5d 1h'] }, foot: [2, 0] },
+    ];
+    const LBL = { session: 'Session', week: 'Week', fable: 'Fable' };
+    const lvl = p => p >= 85 ? 'r' : p >= 60 ? 'w' : '';
+    const av = (i, sm) => `<span class="ac-av${sm ? ' sm' : ''}" data-acct="${i}">${ACC[i].name[0]}</span>`;
+    const mbVal = (a, m) => m === 'auto' ? Math.max(...Object.values(a.lims).map(x => x[0])) : (a.lims[m] || a.lims.week)[0];
+    const lim = (k, [p, r]) => `<div class="ac-lm" data-lim="${k}"><div><div class="ac-k"><span>${LBL[k]}</span><em>${r}</em><b class="ac-pc" data-p="${p}"><span>${p}</span><small>%</small></b></div><div class="ac-bar" data-p="${p}"><i></i></div></div></div>`;
+    const foot = ([w, y]) => w || y
+      ? `<div class="ac-ft">${w ? `<span>${wave()}${w} working</span>` : ''}${w && y ? '<i>·</i>' : ''}${y ? `<span>${sym('turn')}${y} your turn</span>` : ''}</div>`
+      : '<div class="ac-ft dim">No agents</div>';
+    const card = (a, i) => `<article class="ac-card" data-slot="${i}" role="button" tabindex="0" aria-pressed="false" aria-label="Show only ${a.name}'s agents">
+      <div class="ac-id">${av(i)}<span class="ac-who"><b class="ac-nm" data-name="${a.name}" title="Double-click to rename">${a.name}</b><span class="ac-plan">${a.plan}</span></span></div>
+      <div class="ac-lims">${['session', 'week', 'fable'].filter(k => a.lims[k]).map(k => lim(k, a.lims[k])).join('')}</div>${foot(a.foot)}</article>`;
+    const mt = i => `<span class="ac-mt" data-acct="${i}">${av(i, 1)}<span class="stk">${['session', 'week', 'auto'].map(m => { const v = mbVal(ACC[i], m); return `<b data-v="${m}" data-p="${v}">${v}%</b>`; }).join('')}</span></span>`;
+    const ag = (i, a) => ({ ...a, subs: null, warn: false, av: av(i, 1) });
+    const ROWS = [
+      [0, nyHTML(ag(0, { name: 'ios-app', meta: 'Opus 5.5 · Xhigh' }), 'done', 'done — your turn · Ship the onboarding flow', '5s')],
+      [0, rowHTML(ag(0, AG.pipe), 'pipe')],
+      [1, rowHTML(ag(1, AG.ledger), 'ledger')],
+      [1, rowHTML(ag(1, AG.checkout), 'checkout')],
+      [0, rowHTML(ag(0, AG.infra), 'infra')],
+    ];
+    const cnt = (f, w, y, d) => `<span data-f="${f}"><span>${wave()}${w}</span>${y ? `<span class="yt">${sym('turn')}${y}</span>` : ''}<span class="dn">${sym('checkf')}${d}</span></span>`;
+    stage.innerHTML = `<div class="mb"><span class="app">Terminal</span><span class="mi">Shell</span><span class="mi">Edit</span><span class="mi">View</span><span class="sp"></span>
+        <span class="si tw"><span class="rd" data-r></span>${mt(0)}${mt(1)}</span><span class="si">${sym('wifi')}</span><span class="si">${sym('slider')}</span><span class="clock">Tue 9:41</span></div>
+      <div class="pv ac-pop"><svg class="pv-arrow" viewBox="0 0 26 11" aria-hidden="true"><path d="M0 11C6.5 11 9.2 1.2 13 1.2S19.5 11 26 11z"/><path class="e" d="M0 11C6.5 11 9.2 1.2 13 1.2S19.5 11 26 11"/></svg>
+        <div class="pv-body">
+          <div class="pv-hd"><span class="rd" data-r></span><span class="tx"><span class="t">Protected</span><span class="s"><span><i class="dot"></i>Fenced to ${FLAG.CA} Canada · path open</span></span></span><i class="sw on"></i></div>
+          <div class="ac-row">${ACC.map(card).join('')}</div>
+          <div class="pv-net"><span class="rg">${sym('globe')}<span class="l">Internet</span><span class="v" data-ms="11">11</span><span class="u">ms</span></span><span class="rg">${sym('rack')}<span class="l">API</span><span class="v" data-ms="214">214</span><span class="u">ms</span></span></div>
+          <hr>
+          <div><div class="pv-ah"><span class="pv-cap">AGENTS</span><button type="button" class="ac-pill" tabindex="-1"><i></i>Showing <b data-pill="0">Personal</b><b data-pill="1">Work</b><span>·</span>Clear</button>
+            <span class="ac-cnt">${cnt('all', 4, 1, 12)}${cnt(0, 2, 1, 7)}${cnt(1, 2, 0, 5)}</span></div>
+            ${ROWS.map(([i, h]) => `<div class="ac-slot" data-acct="${i}"><div>${h}</div></div>`).join('')}
+            <div class="pv-rest">${sym('chev')}<span>Resting · 3</span></div></div>
+          <hr>
+          <div class="pv-ka"><span class="bc" data-beacon></span><span class="col"><span class="t">Holding awake · lid closed</span><span class="s sub">Agents keep running even after you close the lid.</span></span><span class="seg"><i class="th" style="transform:translateX(60px)"></i><i>${sym('moonzzz')}</i><i>${sym('laptop')}</i><i class="on">${sym('laptopdown')}</i></span></div>
+          <hr class="full">
+          <div class="pv-ft"><span class="pl">${sym('macwin')}Open Dashboard<span class="k">⌘D</span></span><span class="ic">${sym('gear')}</span><span class="ic">${sym('term')}</span><span class="ic">${sym('power')}</span></div>
+        </div></div>`;
+    const pop = $('.ac-pop', stage), item = $('.mb .tw', stage);
+    if (!REDUCE) $('[data-row="infra"] .act', stage)?.classList.add('shim');
+    [...$('.pv-body', pop).children].forEach((e, i) => e.style.setProperty('--d', i));
+    $$('[data-r]', stage).forEach(e => TW.radar(e, 'clear'));
+    $$('[data-mark]', stage).forEach(e => TW.model(e, e.dataset.mark, true));
+    TW.beacon($('[data-beacon]', stage), () => ({ mode: 2 }));
+    /* the arrow points at the item, wherever the bar lays it out */
+    const aim = () => { const a = item.getBoundingClientRect(), p = pop.getBoundingClientRect(); pop.style.setProperty('--ax', clamp(a.left + a.width / 2 - p.left, 30, p.width - 30) + 'px'); };
+    /* the stage keeps its full height, so a filtered (shorter) list never moves the page */
+    const pin = () => { const f = ac.dataset.filter; delete ac.dataset.filter; stage.style.minHeight = ''; $$('.ac-slot', stage).forEach(x => x.style.transition = 'none'); stage.style.minHeight = stage.offsetHeight + 'px'; $$('.ac-slot', stage).forEach(x => x.style.transition = ''); if (f != null) ac.dataset.filter = f; };
+    const lay = () => { aim(); pin(); };
+    lay(); addEventListener('resize', lay, { passive: true }); document.fonts?.ready.then(lay);
+
+    /* meters and menu bar numbers count up as one, tinting as they cross 60 and 85 */
+    const nums = $$('[data-p]', stage).map(e => ({ e, p: +e.dataset.p, n: e.matches('.ac-pc') ? $('span', e) : null }));
+    const paint = k => nums.forEach(o => {
+      const v = Math.round(o.p * k), c = lvl(v);
+      if (o.e.matches('.ac-bar')) { o.e.style.setProperty('--f', (o.p * k).toFixed(2)); o.e.classList.toggle('w', c === 'w'); o.e.classList.toggle('r', c === 'r'); return; }
+      if (o.n) o.n.textContent = v; else o.e.textContent = v + '%';
+      o.e.classList.toggle('w', c === 'w'); o.e.classList.toggle('r', c === 'r');
+    });
+    let filled = false;
+    const fill = () => {
+      if (filled) return; filled = true;
+      if (REDUCE) return paint(1);
+      const t0 = performance.now() + 850, D = 1500;
+      const step = t => { const k = clamp((t - t0) / D); paint(1 - Math.pow(1 - k, 4)); if (k < 1) requestAnimationFrame(step); };
+      requestAnimationFrame(step);
+    };
+    paint(REDUCE ? 1 : 0);
+    new IntersectionObserver((es, o) => es.forEach(e => { if (e.isIntersecting) { fill(); o.disconnect(); } }), { rootMargin: '0px 0px -8% 0px' }).observe(ac);
+
+    /* live while on screen: clocks tick, latency breathes, activity changes hands */
+    let vis = false;
+    new IntersectionObserver(es => es.forEach(e => { vis = e.isIntersecting; })).observe(stage);
+    const T0 = now();
+    const ms = $$('[data-ms]', stage);
+    const ACT = { infra: ['thinking…', 'Running terraform plan -out=tf.plan', 'Editing modules/vpc/main.tf'], pipe: ['waiting on 2 subagents…', 'Running dbt run --select ledger', 'thinking…'] };
+    const ai = { infra: 0, pipe: 0 };
+    let tick = 0;
+    setInterval(() => {
+      if (!vis || document.hidden) return;
+      tick++;
+      $$('[data-turn]', stage).forEach(e => setText(e, elapsed(+e.dataset.turn + now() - T0)));
+      if (REDUCE) return;
+      if (tick % 3 === 0) ms.forEach(e => setText(e, String(Math.max(6, +e.dataset.ms + Math.round((Math.random() - .5) * e.dataset.ms * .16)))));
+      if (tick % 5 === 0) {
+        const k = tick % 10 === 0 ? 'pipe' : 'infra', row = $(`[data-row="${k}"]`, stage), act = row && $('.act', row);
+        if (!act) return;
+        act.classList.add('out');
+        setTimeout(() => { ai[k] = (ai[k] + 1) % ACT[k].length; const s = ACT[k][ai[k]]; act.textContent = s; act.classList.toggle('shim', s === 'thinking…'); act.classList.remove('out'); }, 300);
+      }
+    }, 1000);
+
+    const cards = $$('.ac-card', stage);
     const filter = slot => {
-      ac.classList.add('live');
       if (slot == null || ac.dataset.filter === slot) delete ac.dataset.filter; else ac.dataset.filter = slot;
       cards.forEach(c => c.setAttribute('aria-pressed', String(ac.dataset.filter === c.dataset.slot)));
     };
@@ -773,24 +872,31 @@ TW.tuiDOM = tuiDOM;
         e.preventDefault(); filter(c.dataset.slot);
       });
     });
-    const pill = $('.ac-pill', ac);
-    if (pill) pill.addEventListener('click', () => filter(null));
-    const lims = $$('[data-lim]', $('.ac-set', ac) || ac).filter(x => x.tagName === 'BUTTON');
+    $('.ac-pill', stage).addEventListener('click', () => filter(null));
+    /* Cards show: the picked windows a plan has, else its first */
+    const lims = $$('.ac-set [data-lim]', ac);
+    const fit = () => {
+      const on = (ac.dataset.lims || '').split(' ');
+      cards.forEach(c => { const ls = $$('.ac-lm', c); ls.forEach(l => l.classList.remove('force')); if (!ls.some(l => on.includes(l.dataset.lim))) ls[0]?.classList.add('force'); });
+    };
     lims.forEach(bt => bt.addEventListener('click', () => {
       const on = bt.getAttribute('aria-pressed') !== 'true';
       if (!on && lims.filter(x => x.getAttribute('aria-pressed') === 'true').length < 2) return;   /* at least one limit stays on */
       bt.setAttribute('aria-pressed', String(on));
       ac.dataset.lims = lims.filter(x => x.getAttribute('aria-pressed') === 'true').map(x => x.dataset.lim).join(' ');
+      fit();
     }));
+    fit();
     const mbs = $$('[data-mbv]', ac);
     mbs.forEach(bt => bt.addEventListener('click', () => {
       ac.dataset.mb = bt.dataset.mbv;
       mbs.forEach(x => x.setAttribute('aria-pressed', String(x === bt)));
+      setTimeout(aim, 600);
     }));
-    $$('.ac-nm', ac).forEach(n => {
+    $$('.ac-nm', stage).forEach(n => {
       const slot = n.closest('.ac-card').dataset.slot;
-      const avs = $$(`[data-slot="${slot}"] .ac-av, .ac-av.sm`, ac).filter(a => a.classList.contains('sm') ? a.closest('[data-acct]')?.dataset.acct === slot : true);
-      const pillName = $(`.ac-pill b[data-pill="${slot}"]`, ac);
+      const avs = $$(`.ac-av[data-acct="${slot}"]`, stage);
+      const pillName = $(`.ac-pill b[data-pill="${slot}"]`, stage);
       let was = '';
       const done = keep => {
         if (n.contentEditable !== 'true') return;
@@ -1158,4 +1264,23 @@ $$('.cmd').forEach(c => { const b = $('.cp', c); if (!b) return; b.onclick = asy
 }
 $$('[data-mark-nav]').forEach(e => TW.radar(e, 'clear', { still: true }));
 wake();
+/* ── FAQ: answers slide open and closed (a <details> alone snaps) ── */
+$$('.faq details').forEach(d => {
+  const s = $('summary', d), body = $('p', d);
+  if (!s || !body) return;
+  let anim = null;
+  s.addEventListener('click', e => {
+    if (REDUCE) return;
+    e.preventDefault();
+    const from = d.offsetHeight, opening = !d.open || d.classList.contains('closing');
+    anim?.cancel();
+    d.classList.toggle('closing', !opening);
+    if (opening) d.open = true;
+    const to = opening ? s.offsetHeight + body.offsetHeight : s.offsetHeight;
+    d.style.overflow = 'hidden';
+    anim = d.animate({ height: [from + 'px', to + 'px'] }, { duration: opening ? 520 : 380, easing: opening ? 'cubic-bezier(.22,.8,.24,1)' : 'cubic-bezier(.4,0,.2,1)' });
+    body.animate(opening ? { opacity: [0, 1], transform: ['translateY(-6px)', 'none'] } : { opacity: [1, 0] }, { duration: opening ? 480 : 220, easing: 'ease-out', fill: 'none' });
+    anim.onfinish = () => { if (!opening) d.open = false; d.classList.remove('closing'); d.style.overflow = ''; anim = null; };
+  });
+});
 })();
