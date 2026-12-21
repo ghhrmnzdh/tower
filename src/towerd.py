@@ -233,23 +233,62 @@ def _supervised(state, name, fn, *args, floor_s=1.0,
     return run
 
 
+CONFIG_BAK = CONFIG_FILE + ".last-good"
+
+
+def _read_config(path):
+    with open(path) as f:
+        d = json.load(f)
+    if not isinstance(d, dict):
+        raise ValueError("config is not an object")
+    return d
+
+
 def load_config():
+    """The user's settings, never silently replaced by defaults. A MISSING file
+    is a first run (defaults). A file that is present but can't be read is not:
+    starting on defaults there re-pins the fence to the default country and drops
+    keep-awake, and the first save then writes those defaults over the user's
+    file — the guard blocks every request until someone notices. So retry (a
+    transient read error), then fall back to the last-good copy save_config
+    keeps, and say so in the log. The unreadable file is set aside, not lost."""
     cfg = {"theme": "Daybreak", "country": "CA",
            "plan_week_tokens": DEFAULT_PLAN_WEEK_TOKENS}
+    if not os.path.exists(CONFIG_FILE) and not os.path.exists(CONFIG_BAK):
+        return cfg
+    err = None
+    for _ in range(10):
+        try:
+            cfg.update(_read_config(CONFIG_FILE))
+            return cfg
+        except FileNotFoundError as e:
+            err = e
+            break
+        except Exception as e:  # noqa: BLE001
+            err = e
+            time.sleep(0.1)
     try:
-        with open(CONFIG_FILE) as f:
-            cfg.update(json.load(f))
-    except Exception:
-        pass
+        cfg.update(_read_config(CONFIG_BAK))
+        log(f"config unreadable ({err!r}); restored the last-good copy")
+    except Exception as e2:  # noqa: BLE001
+        log(f"config unreadable ({err!r}) and no last-good copy ({e2!r}); "
+            "starting on defaults")
+    if os.path.exists(CONFIG_FILE):
+        try:
+            os.replace(CONFIG_FILE, CONFIG_FILE + f".unreadable-{int(time.time())}")
+        except OSError:
+            pass
     return cfg
 
 
 def save_config(cfg):
     try:
         os.makedirs(CONFIG_DIR, exist_ok=True)
-        _atomic_write(CONFIG_FILE, json.dumps(cfg, indent=2))
-    except Exception:
-        pass
+        text = json.dumps(cfg, indent=2)
+        _atomic_write(CONFIG_FILE, text)
+        _atomic_write(CONFIG_BAK, text)
+    except Exception as e:  # noqa: BLE001
+        log(f"config save failed: {e!r}")
 
 
 def _atomic_write(path, text):
@@ -525,7 +564,29 @@ class State:
         # own requests (and, opted in, Codex's).
         return False
 
+    # A blocked spell, for the log: why it started, how many it turned away.
+    # Logged on transitions only (reason changes, spell ends), never per request.
+    _blk_n = 0
+    _blk_reason = None
+    _blk_since = 0.0
+
+    def note_block(self, reason):
+        with self.lock:
+            first = self._blk_n == 0
+            changed = reason != self._blk_reason
+            if first:
+                self._blk_since = time.monotonic()
+            self._blk_n += 1
+            self._blk_reason = reason
+        if first or changed:
+            with self._tfail_lock:
+                fails, oks = len(self._tfails), len(self._toks)
+            log(f"guard blocking Claude: {reason} (net {'ok' if self.net_ok else 'NOT ok'}, "
+                f"location {self.status} {self.country_cc}/{self.target_cc}, "
+                f"path resets {fails} vs {oks} ok in {TUNNEL_FAIL_WINDOW_S:.0f}s)")
+
     def record(self, host, claude, blocked, codex=False):
+        ended = None
         with self.lock:
             if blocked:
                 self.blocked += 1
@@ -535,10 +596,17 @@ class State:
                 self.allowed += 1
                 if claude:
                     self.claude_activity += 1
+                    if self._blk_n:
+                        ended = (self._blk_n, self._blk_reason,
+                                 time.monotonic() - self._blk_since)
+                        self._blk_n, self._blk_reason = 0, None
             self.recent.append({
                 "t": datetime.now().strftime("%H:%M:%S"), "host": host,
                 "kind": "claude" if claude else ("codex" if codex else "other"),
                 "action": "blocked" if blocked else "allowed"})
+        if ended:
+            log(f"guard passing Claude again after {ended[0]} blocked over "
+                f"{ended[2]:.0f}s (last reason: {ended[1]})")
 
     def record_tunnel_fail(self):
         """An established Claude tunnel was reset by the UPSTREAM side mid-flight
@@ -979,6 +1047,7 @@ def _decide_block(conn, state, host):
         reason = b"location not confirmed"
     else:
         reason = b"outside target country"
+    state.note_block(reason.decode())
     body = (b"tower: blocked (" + reason
             + b") - holding for a usable path, retry shortly\n")
     conn.sendall(b"HTTP/1.1 503 Service Unavailable\r\n"
@@ -1074,7 +1143,19 @@ def _tunnel(conn, state, host, port):
     # Feed the real outcome back to the guard: a burst of upstream resets means
     # the path is unusable right now, so the next reconnect is held (calm 503)
     # instead of admitted into another raw ECONNRESET.
-    if upstream_reset and claude:
+    #
+    # But only a reset Claude didn't cause. When Claude gives up on a request
+    # (its own timeout on a slow upload, an Esc), the upload half sees its EOF or
+    # reset FIRST and we pass the close upstream; the far end then answers the
+    # half-sent request with a RST. That reset is the echo of Claude's own
+    # abort, not a dropping path — counting it let a few abandoned slow uploads
+    # trip path_unstable and 503 every agent at once, which then re-sent their
+    # big requests and abandoned more: blocked only while the guard was on.
+    # An upload half that ended on a WRITE error died upstream, so it still counts.
+    claude_quit = ("ended" in ust
+                   and not str(ust.get("end", "")).startswith("write error")
+                   and ust["ended"] <= dst_.get("ended", float("inf")))
+    if upstream_reset and claude and not claude_quit:
         state.record_tunnel_fail()
     if claude:
         _ledger(host, ust, dst_)
@@ -6464,6 +6545,10 @@ def main():
         _evict_relay()      # a quit daemon may still hold the sticky port
 
     cfg = load_config()
+    # One line per start, so a settings change across a restart is datable.
+    log(f"config: fence {cfg.get('country')}, keep-awake "
+        f"{cfg.get('keepawake_mode', 'off')}, routed {cfg.get('routed', 'default')}, "
+        f"{len(cfg.get('route_log') or [])} route records")
     state = State(cfg)
     state._mutex = _mutex       # keep the single-instance mutex alive (Windows)
     usage = UsageIndex(state)
