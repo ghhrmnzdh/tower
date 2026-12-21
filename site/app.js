@@ -1138,7 +1138,7 @@ function dashHTML() {
   const card = $('#spd');
   if (card) {
     const ORDER = ['31', '40', '41', 'nx'];
-    const BIG = { 31: [1, ''], 40: [45, ''], 41: [450, '~'], nx: [10, ''] };   /* Next: the goal, labelled as one */
+    const BIG = { 31: [1, ''], 40: [45, ''], 41: [450, '~'], nx: [6, ''] };   /* Next: hook to screen, 66 → 11 ms, measured */
     const ch = $('.spd-ch', card), tabs = $$('.spd-tabs button', card), th = $('.spd-tabs .th', card);
     const pts = ch.dataset.pts.split(',').map(s => { const [v, n, l] = s.split(':'); return { v, n: n ? +n : null, l }; });
     /* the chart */
@@ -1158,7 +1158,7 @@ function dashHTML() {
         <circle class="hl" cx="${x}" cy="${y}" r="7"/><circle class="dt" cx="${x}" cy="${y}" r="6"/>
         <text class="vl" x="${x}" y="${y - 18}">${p.n != null ? p.l : '?'}</text><text class="xl" x="${x}" y="${H - 14}">${$(`.spd-tabs button[data-v="${p.v}"]`, card).textContent}</text></g>`;
     };
-    ch.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Usage refresh per release, log scale: ${known.map(p => p.v.split('').join('.') + ' ' + p.l).join(', ')}">
+    ch.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Usage refresh per release, log scale: ${known.map(p => (p.v === 'nx' ? 'next' : p.v.split('').join('.')) + ' ' + p.l).join(', ')}">
       <defs><linearGradient id="spdA" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".16"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
       <linearGradient id="spdN" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity=".1"/></linearGradient></defs>
       ${grid}<path class="ar" d="${d} L${last[0]},${base} L${P[0][0]},${base} Z" fill="url(#spdA)"/>
@@ -1185,7 +1185,7 @@ function dashHTML() {
       if (to == null) { bigN.textContent = '—'; shown = '—'; }
       else {
         const from = parseFloat(shown) || 0;
-        if (!anim || REDUCE || v === 'nx') setText(bigN, pre + to); else tween(900, k => setText(bigN, pre + Math.round(from + (to - from) * k)));
+        if (!anim || REDUCE) setText(bigN, pre + to); else tween(900, k => setText(bigN, pre + Math.round(from + (to - from) * k)));
         shown = String(to);
       }
       const p = panels.find(x => x.dataset.v === v);

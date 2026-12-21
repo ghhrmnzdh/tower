@@ -357,12 +357,12 @@
       <p class="lede rv d2">3.1 ran warm after a long day. 4.0 worked only on what changed. 4.1 makes the quiet hours nearly free, and the next release goes after what is left.</p></div>
     <div class="card spd rv d2" id="spd" data-v="31">
       <div class="spd-hd">
-        <div class="spd-big"><span class="spd-k"><span data-v="31">Usage refresh</span><span data-v="40">Usage refresh</span><span data-v="41">Usage refresh</span><span data-v="nx">Next release · the target</span></span>
+        <div class="spd-big"><span class="spd-k"><span data-v="31">Usage refresh</span><span data-v="40">Usage refresh</span><span data-v="41">Usage refresh</span><span data-v="nx">Next release · agent status</span></span>
           <div class="spd-x" dir="ltr"><span class="spd-n">1</span><em>×</em></div>
-          <span class="spd-s"><span data-v="31">the 3.1 baseline</span><span data-v="40">faster than 3.1</span><span data-v="41">faster than 3.1, when nothing changed</span><span data-v="nx">a goal, not a result. Not measured yet.</span></span></div>
+          <span class="spd-s"><span data-v="31">the 3.1 baseline</span><span data-v="40">faster than 3.1</span><span data-v="41">faster than 3.1, when nothing changed</span><span data-v="nx">faster agent status, hook to screen</span></span></div>
         <div class="spd-tabs" role="tablist" aria-label="Release" dir="ltr"><i class="th"></i><button type="button" role="tab" data-v="31">3.1</button><button type="button" role="tab" data-v="40">4.0</button><button type="button" role="tab" data-v="41">4.1</button><button type="button" role="tab" data-v="nx">Next</button></div>
       </div>
-      <div class="spd-ch" dir="ltr" data-unit="ms" data-pts="31:500:~500 ms,40:11:~11 ms,41:1.1:1.1 ms,nx::measuring"></div>
+      <div class="spd-ch" dir="ltr" data-unit="ms" data-pts="31:500:~500 ms,40:11:~11 ms,41:1.1:1.1 ms,nx:1.1:unchanged"></div>
       <div class="spd-pn">
         <div class="spd-p" data-v="31">
           <div class="spd-st"><i data-sf="cpu"></i><b data-n="17.3" data-f="{}%">17.3%</b><span>daemon CPU</span></div>
@@ -382,12 +382,12 @@
           <div class="spd-st"><i data-sf="radio"></i><b data-n="2" data-f="{}×">2×</b><span>faster hook handling</span><em>new</em></div>
           <div class="spd-st"><i data-sf="shieldline"></i><b class="w">Self-healing</b><span>a crashed loop restarts</span><em>new</em></div>
           <p>4.0 code against 4.1 code, same Mac, same transcripts. And it holds up for weeks: a crashed background loop restarts, a bad command file is skipped, and the log rolls over at 4 MB.</p></div>
-        <div class="spd-p nx" data-v="nx">
-          <div class="spd-st"><i data-sf="bolt"></i><b class="ms">Measuring</b><span>relay CPU per stream</span><em>goal 10×</em></div>
-          <div class="spd-st"><i data-sf="arrows"></i><b class="ms">Measuring</b><span>tunnel setup</span><em>goal 10×</em></div>
-          <div class="spd-st"><i data-sf="radio"></i><b class="ms">Measuring</b><span>hook to screen</span><em>goal 10×</em></div>
-          <div class="spd-st"><i data-sf="moonzzz"></i><b class="ms">Measuring</b><span>idle CPU</span><em>goal 10×</em></div>
-          <p>The next release aims for ten times lighter and ten times faster. These stay blank until they are measured on the same Mac, and not before.</p></div>
+        <div class="spd-p" data-v="nx">
+          <div class="spd-st"><i data-sf="radio"></i><b data-n="11" data-f="{} ms">11 ms</b><span>hook to screen</span><em>6× faster</em></div>
+          <div class="spd-st"><i data-sf="cpu"></i><b data-n="0.31" data-f="{} ms">0.31 ms</b><span>agent process scan</span><em>4× faster</em></div>
+          <div class="spd-st"><i data-sf="bolt"></i><b data-n="0.26" data-f="{} ms">0.26 ms</b><span>CPU per hook</span><em>2.3× less</em></div>
+          <div class="spd-st"><i data-sf="moonzzz"></i><b data-n="0.4" data-f="{} s/min">0.4 s/min</b><span>idle CPU</span><em>1.25× less</em></div>
+          <p>The next release's code against 4.1, same Mac: agent status reaches the screen six times sooner, and idle work drops by a fifth. CPU while agents stream is unchanged: the relay already sits near the operating system's floor.</p></div>
       </div>
     </div>
     <p class="small rv" style="text-align:center;margin-top:22px">Every figure measured on the same Mac. The chart's scale is logarithmic: each line down is ten times less work.</p>
