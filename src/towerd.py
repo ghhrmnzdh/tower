@@ -2691,6 +2691,7 @@ class AgentMonitor:
         self._git_cache = {}
         self._branch_cache = {}     # git_root -> (branch, read at)
         self.hook_errors = 0
+        self._stale = False         # events applied since the last _rebuild
         self._snap = {"sessions": [], "needs_you": [], "collisions": [],
                       "summary": {"working": 0, "needs_you": 0,
                                   "done_today": 0, "top_tier": None,
@@ -2750,7 +2751,9 @@ class AgentMonitor:
                     s["last"] = now
             for sid in drop:
                 self._sess.pop(sid, None)
-            self._rebuild(now)
+            # Rows are rebuilt when next read (_fresh), not per event: a burst
+            # of hook events costs one rebuild per state write, not one each.
+            self._stale = True
         self.state._publish.set()       # front-ends see it within milliseconds
 
     @staticmethod
@@ -3108,6 +3111,7 @@ class AgentMonitor:
 
     # -- snapshot --------------------------------------------------------- #
     def _rebuild(self, now):
+        self._stale = False
         procs = self._procs_cache or {}
         rows = [self._row(s, procs.get(self._pid_of.get(sid)), now)
                 for sid, s in self._sess.items()]
@@ -3389,12 +3393,21 @@ class AgentMonitor:
         self._git_cache[cwd] = root
         return root
 
+    def _fresh(self):
+        """Bring the snapshot up to date with events applied since the last
+        rebuild. Caller holds self.lock."""
+        if self._stale:
+            self._stale = False
+            self._rebuild(time.time())
+
     def snapshot(self):
         with self.lock:
+            self._fresh()
             return json.loads(json.dumps(self._snap))
 
     def working_count(self):
         with self.lock:
+            self._fresh()
             return self._snap["summary"]["working"]
 
     # -- services for dispatch() ------------------------------------------ #
@@ -3420,6 +3433,7 @@ class AgentMonitor:
             return {"ok": False, "fallback": f"claude --resume {session_id}"}
         try:
             with self.lock:
+                self._fresh()
                 sess = next((s for s in self._snap["sessions"]
                              if s["session_id"] == session_id), None)
             if sess is None:
@@ -6119,7 +6133,7 @@ def state_writer(state, usage, net, agents, interval=1.0):
 
     A publish (a hook event) is written on its leading edge — the front-ends see
     it within a millisecond, not after a fixed coalescing sleep — and a burst
-    after it is folded into one write per STATE_MIN_GAP_S."""
+    after it is folded into one build per STATE_MIN_GAP_S."""
     last_body, last_t, last_w = None, 0.0, -STATE_MIN_GAP_S
     while not state.stop.is_set():
         try:
@@ -6132,9 +6146,10 @@ def state_writer(state, usage, net, agents, interval=1.0):
                 _atomic_write(STATE_FILE,
                               '{"ts": ' + json.dumps(ts) + ", " + body[1:])
                 last_body, last_t = body, ts
-                last_w = time.monotonic()
         except Exception as e:  # noqa: BLE001
             log(f"state write error: {e}")
+        last_w = time.monotonic()   # the gap runs from the last build, written
+                                    # or not: unchanged publishes are throttled too
         # Sleep until something publishes (a hook event) or the 1s beat. Right
         # after a write, wait out the rest of the gap first so a burst of events
         # lands in one write; the flag is cleared only then, so nothing that
