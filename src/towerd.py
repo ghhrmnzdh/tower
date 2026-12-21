@@ -6282,7 +6282,7 @@ def dispatch(state, usage, net, agents, req):
 
 
 CMD_IDLE_S = 5.0        # kqueue fallback wake (a missed event can't strand a cmd)
-STATE_MIN_GAP_S = 0.2   # a burst of hook events: at most one state write per gap
+STATE_MIN_GAP_S = 0.05  # a burst of hook events: at most one state build per gap
 STATE_HEARTBEAT_S = 2.0  # rewrite an unchanged state.json this often (front-ends
                          # treat a state older than 5s as a dead daemon)
 
