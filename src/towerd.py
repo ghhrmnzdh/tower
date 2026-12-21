@@ -6135,6 +6135,7 @@ def state_writer(state, usage, net, agents, interval=1.0):
     it within a millisecond, not after a fixed coalescing sleep — and a burst
     after it is folded into one build per STATE_MIN_GAP_S."""
     last_body, last_t, last_w = None, 0.0, -STATE_MIN_GAP_S
+    published = False
     while not state.stop.is_set():
         try:
             d = build_state(state, usage, net, agents)
@@ -6148,13 +6149,16 @@ def state_writer(state, usage, net, agents, interval=1.0):
                 last_body, last_t = body, ts
         except Exception as e:  # noqa: BLE001
             log(f"state write error: {e}")
-        last_w = time.monotonic()   # the gap runs from the last build, written
-                                    # or not: unchanged publishes are throttled too
+        if published:               # the gap runs from the last publish-driven
+            last_w = time.monotonic()   # build, written or not: a storm of
+                                    # publishes that change nothing is throttled
+                                    # too, while the 1s beat never delays an event
         # Sleep until something publishes (a hook event) or the 1s beat. Right
         # after a write, wait out the rest of the gap first so a burst of events
         # lands in one write; the flag is cleared only then, so nothing that
         # arrived meanwhile is lost (it is in the build that follows).
-        if state._publish.wait(interval):
+        published = state._publish.wait(interval)
+        if published:
             gap = STATE_MIN_GAP_S - (time.monotonic() - last_w)
             if gap > 0:
                 state.stop.wait(gap)
