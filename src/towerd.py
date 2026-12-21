@@ -2201,7 +2201,8 @@ class _LibProc:
         # pid whose info we could not read (n = misses). Such a pid is not
         # re-queried each scan: XNU hands pids out sequentially, so one can't be
         # reused between scans, and a full pass every LIBPROC_FULL_SCANS (≈30s)
-        # re-checks all — a reused pid could hide a new process that long at most.
+        # re-reads every pid's identity — a reused pid could hide a new process
+        # that long at most. (argv stays cached per (pid, start), as before.)
         self._quiet = {}
         self._scans = 0
         self._last_cfgdir = None    # CLAUDE_CONFIG_DIR of the last _argv read
@@ -2272,7 +2273,8 @@ class _LibProc:
                 continue
             if lib.proc_pidinfo(pid, self.PIDTBSDINFO, 0, bsd,
                                 self.BSDINFO_SIZE) != self.BSDINFO_SIZE:
-                quiet[pid] = (q if q is not None and q < 0 else 0) - 1
+                quiet[pid] = max((q if q is not None and q < 0 else 0) - 1,
+                                 -LIBPROC_MISS_SKIP)
                 continue
             raw = bsd.raw
             start = int.from_bytes(raw[120:128], "little")
