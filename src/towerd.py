@@ -3034,16 +3034,23 @@ class AgentMonitor:
                                "claude_versions": []}}
 
     def _account_of(self, s, p):
-        """The row's Claude account id: what its hooks said (transcript path),
-        else its process's CLAUDE_CONFIG_DIR, else the primary. None for Codex."""
+        """The row's Claude account id: its process's CLAUDE_CONFIG_DIR when
+        set (ground truth — a transcript path can come back through a shared,
+        symlinked `projects` folder and name the wrong account), else what its
+        hooks said (transcript path), else the primary. None for Codex."""
         if s is not None and s.get("agent") == "codex":
             return None
         reg = self.accounts
         if reg is None:
             return None
+        cfg_dir = p.get("config_dir") if p else None
+        if cfg_dir:
+            aid = reg.id_for_dir(cfg_dir)
+            if aid:
+                return aid
         if s is not None and s.get("account"):
             return s["account"]
-        return reg.id_for_dir(p.get("config_dir") if p else None)
+        return reg.id_for_dir(None)
 
     def _row(self, s, p, now):
         # The session's home: its process's folder (fixed for life), else the
