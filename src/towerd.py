@@ -2200,7 +2200,8 @@ class _LibProc:
         # pid -> start (int) of a process already judged not ours, or -n for a
         # pid whose info we could not read (n = misses). Such a pid is not
         # re-queried each scan: XNU hands pids out sequentially, so one can't be
-        # reused within a scan interval, and a periodic full pass re-checks all.
+        # reused between scans, and a full pass every LIBPROC_FULL_SCANS (≈30s)
+        # re-checks all — a reused pid could hide a new process that long at most.
         self._quiet = {}
         self._scans = 0
         self._last_cfgdir = None    # CLAUDE_CONFIG_DIR of the last _argv read
