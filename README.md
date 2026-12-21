@@ -92,6 +92,9 @@ Windows has the daemon and dashboard as a
 - **Windows: Claude Desktop from the Microsoft Store** is found and opened
   through the guard from the terminal dashboard (preview). Thanks to
   [silentmk1](https://github.com/silentmk1) (#8).
+- **Agent status, six times sooner.** A hook event reaches the dashboard in
+  ~11 ms (was ~66 ms); the agent process scan skips processes it already knows
+  aren't Claude (~4× faster); idle CPU is down by a fifth.
 - **Lighter and sturdier daemon.** The local usage scan costs ~11× less when
   nothing changed, state writes and hook handling ~2× less; a crashed
   background loop now restarts itself (with backoff) instead of dying silently;
