@@ -1074,128 +1074,95 @@ function dashHTML() {
   const mp = $('#macThumb'); if (mp) { mp.innerHTML = popoverHTML({ cls: 'still' }); restPopover(wirePopover($('.pv', mp))); }
 }
 
-/* ── 10 · faster: one second of Tower, then and now ──
-   Two dot fields of the same 16,036 transcripts. 3.1 sweeps every one of
-   them each second; 4.0 lets its own 15,751 probes go, and lights only a
-   file that grew. Under each, the daemon's CPU over the last five seconds.
-   Every frame is a function of time; nothing runs off screen. */
+/* ── 10 · faster, release by release ──
+   The headline ratio counts to the picked release, the switch's thumb
+   springs to it, the chart (log scale: each grid line down is ten times less
+   work) lights its point, and that release's figures rise and count up. On
+   first sight it plays 3.1 → 4.0 → 4.1 once and rests on the current
+   release; a tap takes over. Animations run only while the card is seen. */
 {
-  const fig = $('#scan');
-  if (fig) {
-    const COLS = 196, ROWS = 82, N = 16036, NREAL = 285, SPAN = 5, RATE = 30;
-    let seed = 20261028; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
-    const real = new Uint8Array(N), wave = new Float32Array(N);
-    { const ix = Array.from({ length: N }, (_, i) => i); for (let i = N - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [ix[i], ix[j]] = [ix[j], ix[i]]; } for (let i = 0; i < NREAL; i++) real[ix[i]] = 1; }
-    for (let i = 0; i < N; i++) wave[i] = .62 * ((i % COLS) / COLS) + .38 * rnd();
-    const reals = []; for (let i = 0; i < N; i++) if (real[i]) reals.push(i);
-    const h = i => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
-    /* a file grows now and then: a fixed, seamless schedule */
-    const pings = []; for (let t = 2.6, k = 0; t < 600; k++) { pings.push({ t, i: reals[Math.floor(h(k + 9) * NREAL)] }); t += .35 + 1.3 * h(k); }
-    const sides = $$('.sd', fig).map(sd => ({ dots: $('.sc-dots', sd), cpu: $('.sc-cpu canvas', sd), n: $('.sc-ro .n', sd), after: sd.classList.contains('v4') }));
-    let W = 0, H = 0, dpr = 1, sx = 1, sy = 1, dd = 1, L = {};
-    const at = i => [((i % COLS) + .5) * sx, (Math.floor(i / COLS) + .5) * sy];
-    const layer = (aProbe, aReal) => {
-      const o = document.createElement('canvas'); o.width = W * dpr; o.height = H * dpr;
-      const g = o.getContext('2d'); g.scale(dpr, dpr);
-      for (const [want, a, r] of [[0, aProbe, dd], [1, aReal, dd * 1.6]]) {
-        if (!a) continue; g.fillStyle = `rgba(255,255,255,${a})`;
-        for (let i = 0; i < N; i++) if (real[i] === want) { const [x, y] = at(i); g.fillRect(x - r / 2, y - r / 2, r, r); }
-      }
-      return o;
+  const card = $('#spd');
+  if (card) {
+    const ORDER = ['31', '40', '41', 'nx'];
+    const BIG = { 31: [1, ''], 40: [45, ''], 41: [450, '~'], nx: [10, ''] };   /* Next: the goal, labelled as one */
+    const ch = $('.spd-ch', card), tabs = $$('.spd-tabs button', card), th = $('.spd-tabs .th', card);
+    const pts = ch.dataset.pts.split(',').map(s => { const [v, n, l] = s.split(':'); return { v, n: n ? +n : null, l }; });
+    /* the chart */
+    const W = 1000, H = 250, L = 74, R = 40, T = 36, B = 46, lo = Math.log10(0.1), hi = Math.log10(1000);
+    const X = i => L + 46 + i * ((W - L - R - 92) / (pts.length - 1));
+    const Y = n => T + (hi - Math.log10(n)) / (hi - lo) * (H - T - B);
+    const known = pts.filter(p => p.n != null);
+    const P = known.map((p, i) => [X(i), Y(p.n)]);
+    let d = `M${P[0][0]},${P[0][1]}`;
+    for (let i = 1; i < P.length; i++) { const mx = (P[i - 1][0] + P[i][0]) / 2; d += ` C${mx},${P[i - 1][1]} ${mx},${P[i][1]} ${P[i][0]},${P[i][1]}`; }
+    const base = H - B, last = P[P.length - 1], nxX = X(pts.length - 1);
+    const grid = [[1000, '1 s'], [100, '100 ms'], [10, '10 ms'], [1, '1 ms'], [0.1, '0.1 ms']]
+      .map(([n, t]) => `<line class="gl" x1="${L}" x2="${W - R}" y1="${Y(n)}" y2="${Y(n)}"/><text class="gt" x="${L - 12}" y="${Y(n) + 4}" text-anchor="end">${t}</text>`).join('');
+    const pg = (p, i) => {
+      const x = X(i), y = p.n != null ? Y(p.n) : last[1];   /* Next sits level: no gain is drawn before one is measured */
+      return `<g class="pg${p.n == null ? ' nx' : ''}" data-v="${p.v}" style="--i:${i}"><line class="gd" x1="${x}" x2="${x}" y1="${y + 8}" y2="${base}"/>
+        <circle class="hl" cx="${x}" cy="${y}" r="7"/><circle class="dt" cx="${x}" cy="${y}" r="6"/>
+        <text class="vl" x="${x}" y="${y - 18}">${p.n != null ? p.l : '?'}</text><text class="xl" x="${x}" y="${H - 14}">${$(`.spd-tabs button[data-v="${p.v}"]`, card).textContent}</text></g>`;
     };
-    function build() {
-      const c = sides[0].dots; W = c.clientWidth; H = c.clientHeight; if (!W) return;
-      dpr = Math.min(2, devicePixelRatio || 1); sx = W / COLS; sy = H / ROWS; dd = Math.max(.9, Math.min(sx, sy) * .52);
-      for (const s of sides) { s.dots.width = W * dpr; s.dots.height = H * dpr; s.cpu.width = s.cpu.clientWidth * dpr; s.cpu.height = s.cpu.clientHeight * dpr; }
-      L = { base: layer(.13, .5), lit: layer(.85, 1), probes: layer(.13, 0), reals: layer(0, .62) };
-    }
-    const fmt = n => Math.round(n).toLocaleString('en-US');
-    /* CPU, sampled on a fixed grid so the trace scrolls instead of shimmering */
-    const cpuB = i => { const ph = (i / RATE) % 1; return ph < .85 ? 16.6 + 5 * h(i) : 4 + 2 * h(i); };
-    const bump = new Float32Array(600 * RATE + 16); for (const p of pings) { const i = Math.round(p.t * RATE); for (let k = 0; k < 9; k++) bump[i + k] += 3.2 * (1 - k / 9); }
-    const cpuA = i => 1.05 + .5 * h(i) + (bump[i] || 0);
-    function trace(cv, f, t) {
-      const g = cv.getContext('2d'), w = cv.width / dpr, ht = cv.height / dpr; g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, ht);
-      const i1 = Math.floor(t * RATE), i0 = Math.floor((t - SPAN) * RATE) - 1, X = i => w - (t - i / RATE) / SPAN * w, Y = v => ht - 1.5 - v / 24 * (ht - 4);
-      g.beginPath(); for (let i = i0; i <= i1; i++) { const x = X(i), y = Y(f(i)); i === i0 ? g.moveTo(x, y) : g.lineTo(x, y); }
-      g.strokeStyle = 'rgba(255,255,255,.85)'; g.lineWidth = 1.2; g.lineJoin = 'round'; g.stroke();
-      g.lineTo(X(i1), ht); g.lineTo(X(i0), ht); g.closePath();
-      const gr = g.createLinearGradient(0, 0, 0, ht); gr.addColorStop(0, 'rgba(255,255,255,.16)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fill();
-      g.fillStyle = 'rgba(255,255,255,.08)'; g.fillRect(0, ht - .5, w, .5);
-    }
-    function before(s, t) {
-      const g = s.dots.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H); g.drawImage(L.base, 0, 0, W, H);
-      const ph = t % 1, SW = .85, p = Math.min(1, ph / SW), xs = p * W, n = 18, tw = W * .34, fade = ph < SW ? 1 : Math.max(0, 1 - (ph - SW) / .15);
-      for (let k = 0; k < n; k++) {
-        const x1 = xs - k * tw / n, x0 = Math.max(0, x1 - tw / n); if (x1 <= 0) break;
-        g.globalAlpha = Math.pow(1 - k / n, 2.2) * fade; g.drawImage(L.lit, x0 * dpr, 0, (x1 - x0) * dpr, H * dpr, x0, 0, x1 - x0, H);
+    ch.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Usage refresh per release, log scale: ${known.map(p => p.v.split('').join('.') + ' ' + p.l).join(', ')}">
+      <defs><linearGradient id="spdA" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".16"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+      <linearGradient id="spdN" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity=".1"/></linearGradient></defs>
+      ${grid}<path class="ar" d="${d} L${last[0]},${base} L${P[0][0]},${base} Z" fill="url(#spdA)"/>
+      <path class="nxl" d="M${last[0]},${last[1]} L${nxX},${last[1]}" stroke="url(#spdN)"/>
+      <path class="ln" d="${d}" pathLength="1"/>${pts.map(pg).join('')}</svg>`;
+    const groups = $$('.pg', ch);
+    /* the figures */
+    const panels = $$('.spd-p', card), subs = $$('.spd-s > span, .spd-k > span', card), bigN = $('.spd-n', card), bigX = $('.spd-x', card);
+    panels.forEach(p => [...p.children].forEach((c, i) => c.style.setProperty('--i', i)));
+    const put = (f, v, dp) => f.replace('{}', v.toFixed(dp));
+    const dps = n => (String(n).split('.')[1] || '').length;
+    let gen = 0;   /* a newer pick retires every count still running */
+    const tween = (ms, fn) => { const g = gen, t0 = performance.now(); const st = t => { if (g !== gen) return; const k = Math.min(1, (t - t0) / ms); fn(1 - Math.pow(1 - k, 4)); if (k < 1) requestAnimationFrame(st); }; requestAnimationFrame(st); };
+    let shown = '1';
+    const pick = (v, anim = true) => {
+      gen++; card.dataset.v = v;
+      const bt = tabs.find(b => b.dataset.v === v);
+      tabs.forEach(b => { b.setAttribute('aria-selected', String(b === bt)); b.tabIndex = b === bt ? 0 : -1; });
+      th.style.width = bt.offsetWidth + 'px'; th.style.transform = `translateX(${bt.offsetLeft - 4}px)`;
+      groups.forEach(g => g.classList.toggle('on', g.dataset.v === v));
+      subs.forEach(s => s.classList.toggle('on', s.dataset.v === v));
+      panels.forEach(p => p.classList.toggle('on', p.dataset.v === v));
+      const [to, pre] = BIG[v];
+      if (to == null) { bigN.textContent = '—'; shown = '—'; }
+      else {
+        const from = parseFloat(shown) || 0;
+        if (!anim || REDUCE || v === 'nx') setText(bigN, pre + to); else tween(900, k => setText(bigN, pre + Math.round(from + (to - from) * k)));
+        shown = String(to);
       }
-      g.globalAlpha = 1;
-      if (ph < SW) { const gr = g.createLinearGradient(xs - 30, 0, xs, 0); gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(1, 'rgba(255,255,255,.1)'); g.fillStyle = gr; g.fillRect(xs - 30, 0, 30, H); g.fillStyle = 'rgba(255,255,255,.75)'; g.fillRect(xs - .5, 0, 1, H); }
-      setText(s.n, fmt(N * p));
-    }
-    function after(s, t, life) {
-      const g = s.dots.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-      const d = clamp((life - .5) / 1.9);
-      if (d <= 0) g.drawImage(L.probes, 0, 0, W, H);
-      else if (d < 1) {           /* the probes let go, a wave from the left */
-        g.fillStyle = '#fff';
-        for (let i = 0; i < N; i++) { if (real[i]) continue; const a = .13 * (1 - clamp((d * 1.4 - wave[i]) / .4)); if (a < .004) continue; g.globalAlpha = a; const [x, y] = at(i); g.fillRect(x - dd / 2, y - dd / 2, dd, dd); }
-        g.globalAlpha = 1;
-      }
-      g.drawImage(L.reals, 0, 0, W, H);
-      let read = 0;
-      if (d >= 1) for (const p of pings) {
-        const a = t - p.t; if (a < 0) break; if (a < 1) read++; if (a > 1.1) continue;
-        const [x, y] = at(p.i), k = 1 - a / 1.1, r = 2 + 13 * eo(a, .9);
-        g.globalAlpha = .7 * k; g.strokeStyle = '#fff'; g.lineWidth = 1; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.stroke();
-        g.globalAlpha = k; g.fillStyle = '#fff'; g.shadowColor = 'rgba(255,255,255,.9)'; g.shadowBlur = 8; g.fillRect(x - dd * 1.3, y - dd * 1.3, dd * 2.6, dd * 2.6); g.shadowBlur = 0;
-      }
-      g.globalAlpha = 1;
-      setText(s.n, d < 1 ? fmt(N * (1 - d)) : fmt(read));
-    }
-    let t0 = null, last = -9;
-    const draw = (t, life) => { if (!W) build(); if (!W) return; for (const s of sides) { s.after ? after(s, t, life) : before(s, t); trace(s.cpu, s.after ? cpuA : cpuB, t); } };
-    new ResizeObserver(() => { build(); if (REDUCE) draw(3.62, 9); }).observe(fig);
-    TW.ticker(fig, P => {
-      if (REDUCE) { draw(3.62, 9); return false; }
-      if (P - last > 1.5) t0 = P;          /* back on screen: the probes let go again */
-      last = P; const life = P - t0; draw(life < 3 ? life : 3 + (life - 3) % 590, life);
-      return true;
+      const p = panels.find(x => x.dataset.v === v);
+      $$('b[data-n]', p).forEach(b => {
+        const n = +b.dataset.n, f = b.dataset.f, dp = dps(b.dataset.n);
+        if (!anim || REDUCE) return setText(b, put(f, n, dp));
+        tween(1000, k => setText(b, put(f, n * k, dp)));
+      });
+    };
+    /* first sight: play the releases once, then rest on the current one */
+    let auto = [], played = false;
+    const stopAuto = () => { auto.forEach(clearTimeout); auto = []; };
+    tabs.forEach(b => b.addEventListener('click', () => { stopAuto(); played = true; pick(b.dataset.v); }));
+    $('.spd-tabs', card).addEventListener('keydown', e => {
+      const i = ORDER.indexOf(card.dataset.v), k = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+      if (!k) return;
+      e.preventDefault(); stopAuto(); played = true;
+      const v = ORDER[(i + k + ORDER.length) % ORDER.length]; pick(v); tabs.find(b => b.dataset.v === v).focus();
     });
+    if (REDUCE) { card.classList.add('calm', 'in'); played = true; }
+    requestAnimationFrame(() => pick(REDUCE ? '41' : '31', false));
+    document.fonts?.ready.then(() => pick(card.dataset.v, false));
+    addEventListener('resize', () => pick(card.dataset.v, false), { passive: true });
+    new IntersectionObserver(es => es.forEach(e => {
+      card.classList.toggle('vis', e.isIntersecting);
+      if (e.isIntersecting && !played) {
+        played = true;
+        auto = [setTimeout(() => pick('31'), 300), setTimeout(() => pick('40'), 1700), setTimeout(() => pick('41'), 3300)];
+      }
+    }), { threshold: .35 }).observe(card);
   }
-}
-/* the numbers: ratios count up, meters settle from 3.1 to 4.0, the small figures count down */
-{
-  const easeOut = p => 1 - Math.pow(1 - p, 4);
-  const run = (ms, fn) => { const t0 = performance.now(); const step = t => { const p = Math.min(1, (t - t0) / ms); fn(easeOut(p)); if (p < 1) requestAnimationFrame(step); }; requestAnimationFrame(step); };
-  const dec = v => (String(v).split('.')[1] || '').length;
-  const put = (fmt, v, d) => fmt.replace('{}', v.toFixed(d));
-  const io = new IntersectionObserver(es => es.forEach(e => {
-    if (!e.isIntersecting) return; io.unobserve(e.target); const c = e.target;
-    $$('.cu', c).forEach(u => {
-      const raw = u.dataset.v, n = parseFloat(raw), d = dec(raw);
-      if (REDUCE || !n) return; u.style.minWidth = u.getBoundingClientRect().width + 'px';
-      run(1300, k => setText(u, (n * k).toFixed(d)));
-    });
-    $$('.shr', c).forEach(m => {
-      const a = +m.dataset.from, b = +m.dataset.to, f = b / a, d = Math.max(dec(m.dataset.from), dec(m.dataset.to)), v = $('.v', m);
-      if (REDUCE) return;
-      setTimeout(() => run(1800, k => { m.style.setProperty('--f', (1 + (f - 1) * k).toFixed(4)); setText(v, put(m.dataset.fmt, a + (b - a) * k, d)); }), 250);
-    });
-    $$('.cd', c).forEach(b => {
-      if (REDUCE) return;
-      if (b.hasAttribute('data-swap')) { setTimeout(() => b.classList.add('go'), 700); return; }
-      const a = +b.dataset.from, z = +b.dataset.to;
-      run(1500, k => setText(b, put(b.dataset.fmt, Math.round(a + (z - a) * k), 0)));
-    });
-  }), { threshold: .55 });
-  /* before they are seen, each figure stands where 3.1 left it */
-  if (!REDUCE) {
-    $$('.shr').forEach(m => { m.style.setProperty('--f', '1'); setText($('.v', m), put(m.dataset.fmt, +m.dataset.from, Math.max(dec(m.dataset.from), dec(m.dataset.to)))); });
-    $$('.cd').forEach(b => { if (b.hasAttribute('data-swap')) b.classList.add('arm'); else setText(b, put(b.dataset.fmt, +b.dataset.from, 0)); });
-  }
-  $$('.gain, .met').forEach(c => io.observe(c));
 }
 /* the constellation pulses only while it is on screen */
 {
@@ -1217,7 +1184,7 @@ function dashHTML() {
       marks.forEach((m, i) => { m.classList.toggle('lit', p >= MX[i]); m.classList.toggle('on', +m.dataset.i === cur); });
       pins.forEach((e, i) => { e.classList.toggle('lit', p >= X[i]); e.classList.toggle('on', i === cur); });
       fx.forEach((e, i) => e.classList.toggle('on', i === cur));
-      n.classList.toggle('pick', !auto && cur >= 0);
+      n.classList.toggle('ng-picked', !auto && cur >= 0);
       const c = cur >= 0 ? cur : Math.max(0, shown);
       if (c !== shown && cap) { shown = c; const f = fx[c]; cap.innerHTML = `<i class="n">${$('.n', f).textContent}</i><span><b>${$('b', f).textContent}.</b> ${$('p', f).innerHTML}</span>`; }
     };

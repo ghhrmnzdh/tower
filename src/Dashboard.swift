@@ -1629,8 +1629,14 @@ struct CountrySearch: View {
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                TextField("Search countries", text: $query)
+                // Opened from a Form row, the field inherits the Form's layout: its
+                // title becomes a label and the text sits trailing. A prompt with the
+                // label hidden keeps the placeholder and the typing at the leading edge.
+                TextField("", text: $query, prompt: Text("Search countries"))
+                    .labelsHidden()
                     .textFieldStyle(.plain).font(.system(size: 13))
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .focused($searching)
                     .onSubmit { if list.indices.contains(cursor) { pick(list[cursor].cc) } }
                 if !query.isEmpty {
