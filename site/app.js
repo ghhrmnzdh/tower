@@ -633,6 +633,53 @@ TW.tuiDOM = tuiDOM;
 
 /* ── 02 · at a glance: weather tiles are HTML; nothing to wire but marks ── */
 
+/* ── 02b · your internet, or Anthropic: one path, seven readings ──
+   Mac → your internet → Anthropic. Each link carries its timing; a fault
+   lights the link it lives on, shows Tower's own banner and one line of
+   verdict. It steps through the faults while on screen, and a tap takes
+   over. Pulses are compositor-only and pause off screen. */
+{
+  const wx = $('#wxd');
+  if (wx) {
+    /* [link 1: state, label], [link 2: state, label], node in fault */
+    const S = {
+      clear: [['ok', '11 ms'], ['ok', '214 ms'], ''],
+      slow: [['slow', '640 ms'], ['ok', '231 ms'], 'net'],
+      dns: [['slow', 'DNS failing'], ['idle', 'not tested'], 'net'],
+      edge: [['ok', '11 ms'], ['slow', '1840 ms'], 'api'],
+      api: [['ok', '11 ms'], ['down', 'no answer'], 'api'],
+      portal: [['down', 'sign-in'], ['idle', 'not tested'], 'net'],
+      off: [['down', 'offline'], ['idle', 'not tested'], 'net'],
+    };
+    const ORDER = Object.keys(S);
+    const links = $$('.wx-l', wx), nodes = $$('.wx-n', wx), tabs = $$('.wxd-tabs button', wx), th = $('.wxd-tabs .th', wx);
+    const parts = $$('.wxd-b, .wxd-who p', wx);
+    const show = s => {
+      wx.dataset.s = s;
+      links.forEach(l => l.style.setProperty('--w', $('.wx-tr', l).offsetWidth + 'px'));
+      const [l1, l2, bad] = S[s], sev = [l1[0], l2[0]].includes('down') ? 'down' : 'slow';
+      [l1, l2].forEach(([st, v], i) => { links[i].dataset.st = st; setText($('.wx-v', links[i]), v); });
+      nodes.forEach(n => n.dataset.st = n.dataset.n === bad ? sev : '');
+      parts.forEach(p => p.classList.toggle('on', p.dataset.s === s));
+      const bt = tabs.find(b => b.dataset.s === s);
+      tabs.forEach(b => { b.setAttribute('aria-selected', String(b === bt)); b.tabIndex = b === bt ? 0 : -1; });
+      th.style.width = bt.offsetWidth + 'px'; th.style.transform = `translate(${bt.offsetLeft - 4}px, ${bt.offsetTop - 4}px)`;
+    };
+    let user = false, timer = 0, k = 0;
+    tabs.forEach(b => b.addEventListener('click', () => { user = true; clearInterval(timer); timer = 0; show(b.dataset.s); }));
+    if (REDUCE) wx.classList.add('calm');
+    requestAnimationFrame(() => show('clear'));
+    document.fonts?.ready.then(() => show(wx.dataset.s));
+    addEventListener('resize', () => show(wx.dataset.s), { passive: true });
+    new IntersectionObserver(es => {
+      const v = es[0].isIntersecting;
+      wx.classList.toggle('vis', v);
+      clearInterval(timer); timer = 0;
+      if (v && !user && !REDUCE) timer = setInterval(() => { if (document.hidden) return; k = (ORDER.indexOf(wx.dataset.s) + 1) % ORDER.length; show(ORDER[k]); }, 3200);
+    }, { threshold: .4 }).observe(wx);
+  }
+}
+
 /* ── 03 · agents: the needs-you queue, entering in rank ── */
 {
   const host = $('#queue');
@@ -660,7 +707,7 @@ TW.tuiDOM = tuiDOM;
 }
 
 /* ── 04 · everyday: the feature set, small and live ──
-   Four tiles, one line each, no full popover. The rings fill once when the
+   Three tiles, one line each, no full popover. The rings fill once when the
    set is first seen; after that one quiet step every 2.6 s, and only while
    the set is on screen (the interval is torn down when it leaves). Reduce
    Motion shows every tile at rest. */
@@ -706,35 +753,19 @@ TW.tuiDOM = tuiDOM;
       () => { order = HOME.slice(); lift = 'plan'; },
       () => { lift = ''; on.apps = 0; },
     ];
-    /* rings or bars: the same three limits, drawn either way */
-    const sty = $('#fsStyle');
-    sty.innerHTML = `<span class="fs-tg"><i class="th"></i><span class="on">Rings</span><span>Bars</span></span>
-      <div class="fs-lay">
-        <div class="fs-rg on">${LIMS.map(([l, p]) => `<div><div class="ring">${ringSVG(0, tint(p))}</div><b>${p}<small>%</small></b><span>${l}</span></div>`).join('')}</div>
-        <div class="fs-br">${LIMS.map(([l, p]) => `<div><span>${l}</span><b>${p}<small>%</small></b><i style="--f:${p}"><u></u></i></div>`).join('')}</div>
-      </div>`;
-    const tg = $('.fs-tg', sty), rgL = $('.fs-rg', sty), brL = $('.fs-br', sty), sArcs = $$('.arc', rgL);
-    let bars = false;
-    const paintS = () => {
-      $('.th', tg).style.transform = bars ? 'translateX(100%)' : 'none';
-      $$('span', tg).forEach((s, i) => s.classList.toggle('on', i === +bars));
-      rgL.classList.toggle('on', !bars); brL.classList.toggle('on', bars);
-      sArcs.forEach((a, i) => setRing(a, bars ? 0 : LIMS[i][1] / 100));
-    };
     /* the clock: one step per tick, only while seen */
     let tick = 0, timer = 0, filled = false;
     const step = () => {
       tick++;
       setMode((mode + 1) % 3);
       CS[(tick - 1) % CS.length](); paintC();
-      if (tick % 2 === 0) { bars = !bars; paintS(); }
     };
     paintC();
-    if (REDUCE) { fillAt(1); paintS(); set.classList.add('calm'); filled = true; }
+    if (REDUCE) { fillAt(1); set.classList.add('calm'); filled = true; }
     new IntersectionObserver(es => {
       const v = es[0].isIntersecting;
       set.classList.toggle('vis', v);
-      if (v && !filled) { filled = true; setTimeout(() => { fill(); paintS(); }, 350); }
+      if (v && !filled) { filled = true; setTimeout(fill, 350); }
       clearInterval(timer); timer = 0;
       if (v && !REDUCE) timer = setInterval(() => { if (!document.hidden) step(); }, 2600);
     }, { threshold: .3 }).observe(set);
