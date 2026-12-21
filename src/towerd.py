@@ -147,11 +147,21 @@ else:
 
 def _is_protected(path):
     """True if `path` is inside a TCC-gated folder — string-only, never stats
-    (a stat/open here is itself what we're avoiding)."""
+    (a stat/open here is itself what we're avoiding). Memoized: every hook
+    event rebuilds every agent row, which asks this of the same few folders."""
     if not path:
         return False
-    p = os.path.normpath(os.path.abspath(path))
-    return any(p == r or p.startswith(r + os.sep) for r in _PROTECTED_ROOTS)
+    hit = _PROTECTED_MEMO.get(path)
+    if hit is None:
+        p = os.path.normpath(os.path.abspath(path))
+        hit = any(p == r or p.startswith(r + os.sep) for r in _PROTECTED_ROOTS)
+        if len(_PROTECTED_MEMO) > 4096:     # weeks of folders: stay bounded
+            _PROTECTED_MEMO.clear()
+        _PROTECTED_MEMO[path] = hit
+    return hit
+
+
+_PROTECTED_MEMO = {}
 LEGACY_SETTINGS_BAKS = [CLAUDE_SETTINGS + ".corral.bak",
                         CLAUDE_SETTINGS + ".geo-guard.bak"]
 
@@ -2150,6 +2160,12 @@ def open_web(state):
     return {"ok": True}
 
 
+LIBPROC_FULL_SCANS = 10     # re-read every process on this scan (≈30s at the
+                            # agents tick); between, only new pids and ours
+LIBPROC_MISS_SKIP = 3       # a pid whose info can't be read (another user's)
+                            # is retried on this many scans, then left alone
+
+
 class _LibProc:
     """The process table straight from the kernel (libproc + sysctl), instead of
     forking `ps` every 1.8s: ~1ms per scan vs ~35ms, and no child process. A
@@ -2181,6 +2197,12 @@ class _LibProc:
         self._argbuf = ctypes.create_string_buffer(self._argmax)
         self._bsd = ctypes.create_string_buffer(self.BSDINFO_SIZE)
         self._args = {}         # (pid, start) -> (kind, argv[, cfgdir]), or None
+        # pid -> start (int) of a process already judged not ours, or -n for a
+        # pid whose info we could not read (n = misses). Such a pid is not
+        # re-queried each scan: XNU hands pids out sequentially, so one can't be
+        # reused within a scan interval, and a periodic full pass re-checks all.
+        self._quiet = {}
+        self._scans = 0
         self._last_cfgdir = None    # CLAUDE_CONFIG_DIR of the last _argv read
         self.apps = {"desktop": [], "web": [], "codex": []}   # Claude Desktop / web window
         self._ttys = {}         # st_rdev -> "ttys001"
@@ -2234,9 +2256,22 @@ class _LibProc:
             raise OSError("proc_listallpids failed")
         out, live = [], set()
         apps = {"desktop": [], "web": [], "codex": []}
+        # Cost scales with change: a process already judged not ours is skipped
+        # without a syscall; only new pids and our own (claude, guarded apps)
+        # are read. Every LIBPROC_FULL_SCANS-th scan re-reads everything.
+        self._scans += 1
+        full = self._scans % LIBPROC_FULL_SCANS == 1
+        old_quiet, quiet = self._quiet, {}
         for pid in buf[:n]:
+            q = old_quiet.get(pid)
+            if q is not None and not full and (q > 0 or q <= -LIBPROC_MISS_SKIP):
+                quiet[pid] = q
+                if q > 0:
+                    live.add((pid, q))
+                continue
             if lib.proc_pidinfo(pid, self.PIDTBSDINFO, 0, bsd,
                                 self.BSDINFO_SIZE) != self.BSDINFO_SIZE:
+                quiet[pid] = (q if q is not None and q < 0 else 0) - 1
                 continue
             raw = bsd.raw
             start = int.from_bytes(raw[120:128], "little")
@@ -2252,6 +2287,8 @@ class _LibProc:
                     self._args[key] = (kind, a) if kind else None
             hit = self._args[key]
             if not hit:
+                if start > 0:
+                    quiet[pid] = start
                 continue
             kind, args = hit[0], hit[1]
             if kind != "cli":
@@ -2268,6 +2305,7 @@ class _LibProc:
                 "lstart": float(start), "args": args, "config_dir": hit[2]})
         for k in [k for k in self._args if k not in live]:
             del self._args[k]
+        self._quiet = quiet
         self.apps = apps
         return out
 
@@ -6077,8 +6115,12 @@ def build_state(state, usage, net, agents):
 def state_writer(state, usage, net, agents, interval=1.0):
     """Build state every second, but only write it when something other than the
     timestamp changed — or every STATE_HEARTBEAT_S, so front-ends still see a
-    live daemon. An idle Tower then writes (and the app decodes) half as often."""
-    last_body, last_t = None, 0.0
+    live daemon. An idle Tower then writes (and the app decodes) half as often.
+
+    A publish (a hook event) is written on its leading edge — the front-ends see
+    it within a millisecond, not after a fixed coalescing sleep — and a burst
+    after it is folded into one write per STATE_MIN_GAP_S."""
+    last_body, last_t, last_w = None, 0.0, -STATE_MIN_GAP_S
     while not state.stop.is_set():
         try:
             d = build_state(state, usage, net, agents)
@@ -6090,13 +6132,18 @@ def state_writer(state, usage, net, agents, interval=1.0):
                 _atomic_write(STATE_FILE,
                               '{"ts": ' + json.dumps(ts) + ", " + body[1:])
                 last_body, last_t = body, ts
+                last_w = time.monotonic()
         except Exception as e:  # noqa: BLE001
             log(f"state write error: {e}")
-        # Sleep until something publishes (a hook event) or the 1s beat; then
-        # coalesce a burst of events into one write.
+        # Sleep until something publishes (a hook event) or the 1s beat. Right
+        # after a write, wait out the rest of the gap first so a burst of events
+        # lands in one write; the flag is cleared only then, so nothing that
+        # arrived meanwhile is lost (it is in the build that follows).
         if state._publish.wait(interval):
+            gap = STATE_MIN_GAP_S - (time.monotonic() - last_w)
+            if gap > 0:
+                state.stop.wait(gap)
             state._publish.clear()
-            time.sleep(STATE_COALESCE_S)
 
 
 def dispatch(state, usage, net, agents, req):
@@ -6216,7 +6263,7 @@ def dispatch(state, usage, net, agents, req):
 
 
 CMD_IDLE_S = 5.0        # kqueue fallback wake (a missed event can't strand a cmd)
-STATE_COALESCE_S = 0.05  # batch a burst of hook events into one state write
+STATE_MIN_GAP_S = 0.2   # a burst of hook events: at most one state write per gap
 STATE_HEARTBEAT_S = 2.0  # rewrite an unchanged state.json this often (front-ends
                          # treat a state older than 5s as a dead daemon)
 
