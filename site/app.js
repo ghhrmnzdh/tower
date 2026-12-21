@@ -659,39 +659,85 @@ TW.tuiDOM = tuiDOM;
   }
 }
 
-/* ── 04 · make it yours: Settings → Popover, live ── */
+/* ── 04 · everyday: the feature set, small and live ──
+   Four tiles, one line each, no full popover. The rings fill once when the
+   set is first seen; after that one quiet step every 2.6 s, and only while
+   the set is on screen (the interval is torn down when it leaves). Reduce
+   Motion shows every tile at rest. */
 {
-  const host = $('#custom');
-  if (host) {
-    const pvHost = $('#customPv'), list = $('#customList');
-    pvHost.innerHTML = popoverHTML({ show: ['net', 'agents', 'location', 'plan', 'keepawake'], cls: 'still' });
-    const root = $('.pv', pvHost), pv = wirePopover(root);
-    restPopover(pv);
-    const ROWS = [['net', 'wifi', 'Network weather'], ['agents', 'radio', 'Agents'], ['location', 'locline', 'Location'], ['apps', 'macwin', 'Claude apps'], ['plan', 'gauge', 'Plan usage'], ['keepawake', 'cup', 'Keep awake']];
-    const state = { net: 1, agents: 1, location: 1, apps: 0, plan: 1, keepawake: 1, bars: 0, compact: 0 };
-    list.innerHTML = `<div class="sgroup">${ROWS.map(([k, s, t]) => `<div class="srow${state[k] ? '' : ' dim'}" data-key="${k}"><span class="hdl">${sym('handle')}</span><span class="si2">${sym(s)}</span><span class="sl">${t}</span><button type="button" class="sw${state[k] ? ' on' : ''}" role="switch" aria-checked="${!!state[k]}" aria-label="${t}"></button></div>`).join('')}</div>
-      <div class="sgroup"><div class="srow"><span class="sl">Plan usage style</span><span class="segt" data-key="bars"><button type="button" data-v="0" class="on">Rings</button><button type="button" data-v="1">Bars</button></span></div>
-      <div class="srow"><span class="sl">Density</span><span class="segt" data-key="compact"><button type="button" data-v="0" class="on">Comfortable</button><button type="button" data-v="1">Compact</button></span></div></div>`;
-    const apply = () => {
-      ROWS.forEach(([k]) => { $(`[data-sec="${k}"]`, root).classList.toggle('off', !state[k]); const r = $(`.srow[data-key="${k}"]`, list); r.classList.toggle('dim', !state[k]); const sw = $('.sw', r); sw.classList.toggle('on', !!state[k]); sw.setAttribute('aria-checked', !!state[k]); });
-      const first = $$('.mid > .sec:not(.off)', root)[0]; $$('.mid > .sec', root).forEach(s => s.classList.toggle('lead', s === first));
-      $('.pstyle', root).classList.toggle('bars', !!state.bars);
-      root.classList.toggle('compact', !!state.compact);
-      $$('.segt', list).forEach(sg => $$('button', sg).forEach(b => b.classList.toggle('on', +b.dataset.v === state[sg.dataset.key])));
-      requestAnimationFrame(() => { $$('.stkh', root).forEach(s => { s.__h = [...s.children].map(c => c.offsetHeight); stackTo(s, [1, 0, 0]); }); });
+  const set = $('#fset');
+  if (set) {
+    const LIMS = [['Session', D.plan.session[0]], ['Week', D.plan.week[0]], ['Fable', D.plan.fable[0]]];
+    /* real plan limits: three rings, filled once */
+    const rg = $('#fsRings');
+    rg.innerHTML = LIMS.map(([l, p]) => `<div class="fs-r" data-p="${p}"><div class="ring">${ringSVG(0, tint(p))}<span class="n"><b>0</b><small>%</small></span></div><span>${l}</span></div>`).join('');
+    const rings = $$('.fs-r', rg).map(r => ({ p: +r.dataset.p, arc: $('.arc', r), n: $('.n b', r) }));
+    const fillAt = k => rings.forEach((r, i) => { const e = 1 - Math.pow(1 - clamp((k - i * .1) / .8), 4); setRing(r.arc, r.p / 100 * e); setText(r.n, String(Math.round(r.p * e))); });
+    const fill = () => { const t0 = performance.now(); const st = t => { const k = Math.min(1, (t - t0) / 1500); fillAt(k); if (k < 1) requestAnimationFrame(st); }; requestAnimationFrame(st); };
+    /* awake: the beacon, the three-way switch, its words */
+    const seg = $('.fs-seg', set), aw = $$('.fs-aw > span', set);
+    let mode = 2;
+    TW.beacon($('#fsLamp'), () => ({ mode }));
+    const setMode = m => {
+      mode = m;
+      $$('i[data-m]', seg).forEach(i => i.classList.toggle('on', +i.dataset.m === m));
+      $('.th', seg).style.transform = `translateX(${m * 32}px)`;
+      aw.forEach(s => s.classList.toggle('on', +s.dataset.m === m));
+      TW.wake();
     };
-    let user = false;
-    list.addEventListener('click', e => {
-      const sw = e.target.closest('.sw'), sb = e.target.closest('.segt button');
-      if (sw) { const k = sw.closest('.srow').dataset.key; state[k] = state[k] ? 0 : 1; user = true; apply(); }
-      if (sb) { state[sb.parentElement.dataset.key] = +sb.dataset.v; user = true; apply(); }
+    $$('i[data-m]', seg).forEach(i => i.onclick = () => setMode(+i.dataset.m));
+    /* compose: five sections that switch on and off and change places */
+    const cp = $('#fsCompose');
+    const SEC = [['net', 'wifi', 'Network'], ['agents', 'radio', 'Agents'], ['plan', 'gauge', 'Plan usage'], ['apps', 'macwin', 'Claude apps'], ['awake', 'cup', 'Keep awake']];
+    const HOME = SEC.map(s => s[0]);
+    let order = HOME.slice(), on = { net: 1, agents: 1, plan: 1, apps: 0, awake: 1 }, lift = '';
+    cp.innerHTML = SEC.map(([k, s, t]) => `<div class="fs-row" data-k="${k}"><span class="h">${sym('handle')}</span><span class="i">${sym(s)}</span><span class="t">${t}</span><span class="fs-sw"><i></i></span></div>`).join('');
+    const rows = $$('.fs-row', cp);
+    const paintC = () => rows.forEach(r => {
+      const k = r.dataset.k;
+      r.style.transform = `translateY(${order.indexOf(k) * 36}px)`;
+      r.classList.toggle('off', !on[k]); r.classList.toggle('lift', k === lift);
     });
-    apply();
-    /* once, when it is first seen: compose it the way the screenshots do */
-    const steps = [() => { state.apps = 1; }, () => { state.bars = 1; }, () => { state.compact = 1; }, () => { state.net = 0; }, () => { state.net = 1; state.compact = 0; }, () => { state.bars = 0; state.apps = 0; }];
-    const io = new IntersectionObserver(es => { if (!es[0].isIntersecting || REDUCE) return; io.disconnect();
-      steps.forEach((s, i) => setTimeout(() => { if (!user) { s(); apply(); } }, 1100 + i * 1700)); }, { threshold: .5 });
-    io.observe(host);
+    const CS = [
+      () => { on.apps = 1; lift = ''; },
+      () => { order = ['plan', 'net', 'agents', 'apps', 'awake']; lift = 'plan'; },
+      () => { lift = ''; on.net = 0; },
+      () => { on.net = 1; },
+      () => { order = HOME.slice(); lift = 'plan'; },
+      () => { lift = ''; on.apps = 0; },
+    ];
+    /* rings or bars: the same three limits, drawn either way */
+    const sty = $('#fsStyle');
+    sty.innerHTML = `<span class="fs-tg"><i class="th"></i><span class="on">Rings</span><span>Bars</span></span>
+      <div class="fs-lay">
+        <div class="fs-rg on">${LIMS.map(([l, p]) => `<div><div class="ring">${ringSVG(0, tint(p))}</div><b>${p}<small>%</small></b><span>${l}</span></div>`).join('')}</div>
+        <div class="fs-br">${LIMS.map(([l, p]) => `<div><span>${l}</span><b>${p}<small>%</small></b><i style="--f:${p}"><u></u></i></div>`).join('')}</div>
+      </div>`;
+    const tg = $('.fs-tg', sty), rgL = $('.fs-rg', sty), brL = $('.fs-br', sty), sArcs = $$('.arc', rgL);
+    let bars = false;
+    const paintS = () => {
+      $('.th', tg).style.transform = bars ? 'translateX(100%)' : 'none';
+      $$('span', tg).forEach((s, i) => s.classList.toggle('on', i === +bars));
+      rgL.classList.toggle('on', !bars); brL.classList.toggle('on', bars);
+      sArcs.forEach((a, i) => setRing(a, bars ? 0 : LIMS[i][1] / 100));
+    };
+    /* the clock: one step per tick, only while seen */
+    let tick = 0, timer = 0, filled = false;
+    const step = () => {
+      tick++;
+      setMode((mode + 1) % 3);
+      CS[(tick - 1) % CS.length](); paintC();
+      if (tick % 2 === 0) { bars = !bars; paintS(); }
+    };
+    paintC();
+    if (REDUCE) { fillAt(1); paintS(); set.classList.add('calm'); filled = true; }
+    new IntersectionObserver(es => {
+      const v = es[0].isIntersecting;
+      set.classList.toggle('vis', v);
+      if (v && !filled) { filled = true; setTimeout(() => { fill(); paintS(); }, 350); }
+      clearInterval(timer); timer = 0;
+      if (v && !REDUCE) timer = setInterval(() => { if (!document.hidden) step(); }, 2600);
+    }, { threshold: .3 }).observe(set);
   }
 }
 
@@ -926,31 +972,8 @@ TW.tuiDOM = tuiDOM;
   if (menu) { const its = $$('.it', menu); let i = 0; setInterval(() => { if (document.hidden) return; its.forEach((x, k) => x.classList.toggle('hl', k === i)); i = (i + 1) % (its.length + 1); }, 1400); }
 }
 
-/* ── 07 · usage, location, awake ── */
-{
-  const big = $('#bigRings');
-  if (big) {
-    const R = [['Session', D.plan.session], ['Weekly', D.plan.week], ['Fable', D.plan.fable]];
-    big.innerHTML = R.map(([l, [p, r]]) => `<div class="ringc" data-pct="${p}"><div class="ring">${ringSVG(0, tint(p))}<span class="n"><b>0</b><small>%</small></span></div><div><div class="l">${l}</div><div class="rs">${sym('refresh')}${r}</div></div></div>`).join('');
-    const rs = $$('.ringc', big).map(r => ({ p: +r.dataset.pct, arc: $('.arc', r), n: $('.n b', r) }));
-    let s0 = null;
-    const io = new IntersectionObserver(es => { if (es[0].isIntersecting && s0 == null) { s0 = performance.now(); io.disconnect(); TW.wake(); } }, { threshold: .4 });
-    io.observe(big);
-    TW.ticker(big, () => { if (s0 == null) return false; const t = (performance.now() - s0) / 1000; let more = false;
-      rs.forEach((r, i) => { const v = REDUCE ? 1 : spring(t - i * .15, 1.2, .9); setRing(r.arc, r.p / 100 * v); setText(r.n, String(Math.round(r.p * clamp(v)))); if (t < 3) more = true; }); return more; });
-  }
-  const lamp = $('#lamp');
-  if (lamp) {
-    let mode = 2; const seg = $('.seg', lamp.closest('.card')), titleE = $('#lampT'), lineE = $('#lampL');
-    TW.beacon($('.bc', lamp), () => ({ mode }));
-    const W = [['Sleep allowed', 'The Mac may sleep on its own — a long agent can be cut off.'], ['Holding awake · lid open', 'Agents keep running; the screen still sleeps.'], ['Holding awake · lid closed', 'Agents keep running even after you close the lid.']];
-    const set = m => { mode = m; $$('i[data-m]', seg).forEach(i => i.classList.toggle('on', +i.dataset.m === m)); $('.th', seg).style.transform = `translateX(${m * 30}px)`; setText(titleE, W[m][0]); setText(lineE, W[m][1]); TW.wake(); };
-    set(2); let k = 2;
-    $$('i[data-m]', seg).forEach(i => i.onclick = () => { auto = false; set(+i.dataset.m); });
-    let auto = true; setInterval(() => { if (auto && !document.hidden && !REDUCE) { k = (k + 1) % 3; set(k); } }, 2600);
-  }
-  $$('.pv .seg').forEach(seg => { const on = $('i.on', seg); if (on) $('.th', seg).style.transform = `translateX(${(+on.dataset.m) * 30}px)`; });
-}
+/* every popover's keep-awake switch starts with its thumb under the lit mode */
+$$('.pv .seg').forEach(seg => { const on = $('i.on', seg); if (on) $('.th', seg).style.transform = `translateX(${(+on.dataset.m) * 30}px)`; });
 
 /* ── 08 · the dashboard, five pages ── */
 {

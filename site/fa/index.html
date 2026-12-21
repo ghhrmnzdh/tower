@@ -246,50 +246,29 @@
 </section>
 
 <!-- ═════════════ حساب‌ها ═════════════ -->
-<section id="accounts">
+<section id="accounts" data-fit>
   <div class="wrap">
-    <div class="head c"><span class="kicker rv"><i data-sf="people"></i>حساب‌ها</span>
-      <h2 class="rv d1">همهٔ حساب‌ها.<br><span class="dim">یک برج.</span></h2>
-      <p class="lede rv d2">یک پلن Max برای خودتان و یک پلن Team سر کار؟ هر حساب کارتی با سقف‌های خودش دارد و هر ایجنت نشان حسابش را. با یک حساب هیچ چیز عوض نمی‌شود و چیزی هم برای راه‌اندازی نیست.</p></div>
-    <div class="card ac rv d2" id="accts" data-lims="week" data-mb="week">
-      <div class="ac-l">
-        <div class="ac-stage" id="acStage" dir="ltr" lang="en"></div>
+    <div class="card ac rv" id="accts" data-lims="week" data-mb="week">
+      <div class="ac-tx">
+        <span class="kicker"><i data-sf="people"></i>حساب‌ها</span>
+        <h2>همهٔ حساب‌ها.<br><span class="dim">یک برج.</span></h2>
+        <p class="ac-ld">یک پلن Max برای خودتان و یک پلن Team سر کار. هر حساب کارتی با سقف‌های خودش دارد و هر ایجنت نشان حسابش را.</p>
+        <ul class="ac-fl"><li><i data-sf="gauge"></i><div><b>اول هفتگی</b><span>سشن یا Fable را از Settings اضافه کنید.</span></div></li><li><i data-sf="radio"></i><div><b>روی کارت بزنید</b><span>فقط ایجنت‌های همان حساب می‌مانند.</span></div></li><li><i data-sf="bars"></i><div><b>هر دو، در نوار منو</b><span>زرد و بعد قرمز، در آستانه‌ای که خودتان گذاشته‌اید.</span></div></li><li><i data-sf="shieldline"></i><div><b>همه پشت گارد</b><span>هیچ حسابی جا نمی‌ماند و هیچ توکنی خوانده نمی‌شود.</span></div></li></ul>
         <div class="ac-set" dir="ltr" lang="en">
           <div class="ac-sr"><span class="ac-sl">Cards show</span><span class="ac-tg" role="group" aria-label="Limits on the cards"><button type="button" data-lim="session" aria-pressed="false">Session</button><button type="button" data-lim="week" aria-pressed="true">Week</button><button type="button" data-lim="fable" aria-pressed="false">Fable</button></span></div>
           <div class="ac-sr"><span class="ac-sl">Menu bar shows</span><span class="ac-tg ac-seg" role="group" aria-label="What the menu bar shows"><button type="button" data-mbv="off" aria-pressed="false">Icon only</button><button type="button" data-mbv="session" aria-pressed="false">Session</button><button type="button" data-mbv="week" aria-pressed="true">Week</button><button type="button" data-mbv="auto" aria-pressed="false">Closest</button></span></div>
           <p class="ac-sf">A limit a plan doesn't have is left out. Max plans have no session window.</p>
         </div>
+        <div class="ac-how"><span><i>۱</i>یک حساب: مثل قبل</span><span><i>۲</i>حساب دوم از Settings</span><span><i>۳</i>یا Tower پیدایش می‌کند</span></div>
+      </div>
+      <div class="ac-l">
+        <div class="ac-stage" id="acStage" dir="ltr" lang="en"></div>
         <p class="small">روی یک کارت کلیک کنید تا فقط ایجنت‌های همان حساب بمانند. برای تغییر نام، روی نام دوبار کلیک کنید.</p>
       </div>
-      <div class="appl">
-        <div><i data-sf="gauge"></i><div><b>اول هفتگی، بقیه اگر خواستید</b><span>کارت‌ها سقف هفتگی هر حساب را از <code>/usage</code> خودِ همان حساب نشان می‌دهند. سشن یا Fable را از Settings اضافه کنید. چه گارد روشن باشد، چه خاموش.</span></div></div>
-        <div><i data-sf="radio"></i><div><b>روی کارت بزنید، ایجنت‌هایش را ببینید</b><span>هر ایجنت حرف اول حسابش را کنار نامش دارد. با کلیک روی یک کارت فقط ایجنت‌های همان حساب می‌مانند؛ کلیک دوباره همه را برمی‌گرداند.</span></div></div>
-        <div><i data-sf="bars"></i><div><b>هر دو حساب، در نوار منو</b><span>کنار رادار، نشان هر حساب و درصد هفتگی‌اش؛ به آستانه‌ای که خودتان گذاشته‌اید که برسد، زرد و بعد قرمز می‌شود. یا به‌جایش سشن، نزدیک‌ترین سقف، یا فقط آیکون.</span></div></div>
-        <div><i data-sf="shieldline"></i><div><b>همهٔ حساب‌ها، پشت گارد</b><span>مسیردهی و هوک‌ها همهٔ حساب‌هایی را که Tower می‌شناسد پوشش می‌دهند. هیچ‌کدام بی‌گارد نمی‌ماند و توکن هیچ‌کدام خوانده نمی‌شود.</span></div></div>
-      </div>
-    </div>
-    <div class="ac-how">
-      <div class="card ac-st rv"><span class="ac-n">۱</span><b>یک حساب دارید؟ هیچ چیز عوض نمی‌شود</b><p>Tower درست مثل قبل کار می‌کند. نه ردیف کارت، نه راه‌اندازی، نه چیز تازه‌ای برای یاد گرفتن.</p></div>
-      <div class="card ac-st rv d1"><span class="ac-n">۲</span><b>حساب دوم، با یک قدم</b><p>در <bdi dir="ltr">Settings › Accounts</bdi> روی <bdi>Add account</bdi> بزنید، نامی بگذارید و وارد شوید. از همان لحظه پشت گارد است.</p></div>
-      <div class="card ac-st rv d2"><span class="ac-n">۳</span><b>یا Tower خودش پیدایش می‌کند</b><p>اگر از قبل با حساب دیگری کار می‌کنید، با aliasی که <code>CLAUDE_CONFIG_DIR</code> را تنظیم می‌کند یا پوشه‌ای مثل <code>~/.claude-*</code>، خودبه‌خود ظاهر می‌شود و نامش را از حساب واردشده می‌گیرد.</p></div>
     </div>
   </div>
 </section>
 <!-- ═════════════ مال خودتان ═════════════ -->
-<section id="yours">
-  <div class="wrap">
-    <div class="custom">
-      <div>
-        <div class="head"><span class="kicker rv"><i data-sf="slider"></i>به سلیقهٔ شما</span>
-          <h2 class="rv d1">پنجرهٔ نوار منو را خودتان بچینید.</h2>
-          <p class="lede rv d2">فقط بخش‌هایی را نگه دارید که به آن‌ها سر می‌زنید، به ترتیبی که دوست دارید. سقف‌ها را حلقه‌ای ببینید یا با نوار باریک. جادار یا فشرده. Claude Desktop و نسخهٔ وب را هم با یک کلیک در دسترس بگذارید. امتحانش کنید.</p></div>
-        <div class="rv d3" id="customList" style="margin-top:34px"></div>
-        <p class="small rv d4">در اپ واقعی، روی هر بخش راست‌کلیک کنید تا همان‌جا پنهان شود.</p>
-      </div>
-      <div class="cpv rv d2" id="custom"><div id="customPv"></div></div>
-    </div>
-  </div>
-</section>
 
 <!-- ═════════════ گارد ═════════════ -->
 <section id="guard">
@@ -341,15 +320,20 @@
 <!-- ═════════════ مصرف ═════════════ -->
 <section id="usage">
   <div class="wrap">
-    <div class="head"><span class="kicker rv"><i data-sf="gauge"></i>مصرف</span>
-      <h2 class="rv d1">عدد واقعی. <span class="dim">و مکی که بیدار می‌ماند.</span></h2></div>
-    <div class="bento">
-      <div class="card c7 rv"><h3>سقف‌های واقعی پلن</h3><p>از <code>/usage</code> خود Claude Code خوانده می‌شود، برای همهٔ حساب‌هایتان، وقتی گارد اجازهٔ عبور می‌دهد یا خاموش است؛ هرگز وقتی Claude در انتظار است. ورود با خود Claude است و Tower هیچ توکنی نمی‌خواند. کنارش یک برآورد محلی با قیمت‌های API هست که برچسب برآورد هم دارد.</p>
-        <div class="bigrings" id="bigRings"></div>
-        <div class="est"><span>امروز <b>$44</b></span><span>این هفته <b>$265</b></span><span>پیش‌بینی <b>~$301</b></span><span>برآورد محلی · قیمت‌های API</span></div></div>
-      <div class="card c5 rv d1"><h3>بیدار، حتی با درِ بسته</h3><p>تا ایجنت‌ها کار می‌کنند، مک بیدار می‌ماند، حتی اگر درش را ببندید. رمزی نمی‌خواهد و وقتی کار تمام شد، خودش رها می‌کند.</p>
-        <div class="lamp" id="lamp"><span class="bc"></span></div>
-        <div class="stage"><div class="panel pv-ka-demo"><div class="pv-ka" style="padding:10px 14px"><span class="col"><span class="t" id="lampT">Holding awake · lid closed</span><span class="s" id="lampL">Agents keep running even after you close the lid.</span></span><span class="seg"><i class="th"></i><i data-m="0" data-sf="moonzzz"></i><i data-m="1" data-sf="laptop"></i><i data-m="2" data-sf="laptopdown"></i></span></div></div></div></div>
+    <div class="head c"><span class="kicker rv"><i data-sf="slider"></i>هر روز</span>
+      <h2 class="rv d1">عدد واقعی. <span class="dim">به سلیقهٔ شما.</span></h2></div>
+    <div class="fs" id="fset">
+      <div class="card fs-t rv"><div class="fs-v fs-rings" id="fsRings" dir="ltr"></div>
+        <h3>سقف‌های واقعی پلن</h3><p>از <code>/usage</code> خودِ Claude، برای هر حساب. هیچ توکنی خوانده نمی‌شود.</p>
+        <span class="fs-tag"><b dir="ltr">$44</b> امروز · برآورد محلی</span></div>
+      <div class="card fs-t rv d1"><div class="fs-v fs-awake" dir="ltr"><span class="bc" id="fsLamp"></span>
+          <span class="fs-seg"><i class="th"></i><i data-m="0" data-sf="moonzzz"></i><i data-m="1" data-sf="laptop"></i><i data-m="2" class="on" data-sf="laptopdown"></i></span>
+          <span class="fs-aw"><span data-m="0">Sleep allowed</span><span data-m="1">Awake · lid open</span><span data-m="2" class="on">Awake · lid closed</span></span></div>
+        <h3>بیدار، حتی با درِ بسته</h3><p>ایجنت‌ها با درِ بسته هم کار می‌کنند. رمزی نمی‌خواهد و وقتی کارشان تمام شد، رها می‌کند.</p></div>
+      <div class="card fs-t rv d2"><div class="fs-v fs-cmp" id="fsCompose" dir="ltr"></div>
+        <h3>پنجره را خودتان بچینید</h3><p>فقط بخش‌هایی که به آن‌ها سر می‌زنید، به ترتیبی که می‌خواهید.</p></div>
+      <div class="card fs-t rv d3"><div class="fs-v fs-sty" id="fsStyle" dir="ltr"></div>
+        <h3>حلقه یا نوار</h3><p>سقف‌ها به شکل حلقه، یا نوار باریک. انتخاب با شما، در Settings.</p></div>
     </div>
   </div>
 </section>

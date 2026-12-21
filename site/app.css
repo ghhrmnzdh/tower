@@ -371,21 +371,6 @@ h3{font:600 21px/1.25 var(--display);letter-spacing:-.015em;color:var(--t1)}
 .mb.mini .tw{background:rgb(255 255 255/.2)}
 
 /* ───────────────────────── make it yours ───────────────────────── */
-.custom{display:grid;grid-template-columns:1fr 400px;gap:56px;align-items:start;margin-top:64px}
-.cpv{display:flex;justify-content:center;padding-top:16px}
-.cpv .pv{direction:ltr;text-align:left}
-.sgroup{border-radius:18px;background:rgb(255 255 255/.04);box-shadow:inset 0 0 0 .5px rgb(255 255 255/.08);padding:0 18px;margin-bottom:14px;direction:ltr;text-align:left}
-.srow{display:flex;align-items:center;gap:12px;min-height:52px;border-bottom:.5px solid rgb(255 255 255/.07);font-size:14.5px;transition:opacity .3s}
-.srow:last-child{border:0}
-.srow .hdl{color:rgb(255 255 255/.22);font-size:16px}
-.srow .si2{font-size:18px;color:rgb(255 255 255/.75);width:22px;display:grid;place-items:center;transition:opacity .3s}
-.srow .sl{flex:1;transition:opacity .3s}
-.srow.dim .sl,.srow.dim .si2{opacity:.42}
-.srow .sw{cursor:pointer}
-.segt{display:inline-flex;padding:2px;border-radius:9px;background:rgb(255 255 255/.06)}
-.segt button{height:28px;padding:0 13px;border-radius:7px;font-size:12.5px;color:rgb(255 255 255/.6);transition:background .3s,color .3s}
-.segt button.on{background:rgb(255 255 255/.92);color:#111}
-.custom .small{margin-top:6px}
 
 /* ───────────────────────── read it at a glance ───────────────────────── */
 .legend{display:grid;grid-template-columns:repeat(5,1fr);gap:14px;margin-top:64px}
@@ -421,24 +406,10 @@ h3{font:600 21px/1.25 var(--display);letter-spacing:-.015em;color:var(--t1)}
 .mk4 .g{width:40px;height:40px;flex:none}
 .mk4 b{display:block;font-size:14px;font-weight:600}
 .mk4 span{display:block;font-size:12px;color:var(--t3);margin-top:2px}
-.bigrings{display:flex;justify-content:space-around;gap:16px;margin-top:30px;direction:ltr}
-.bigrings .ringc{flex-direction:column;gap:12px;flex:none}
-.bigrings .ring{width:112px;height:112px}
-.bigrings .ring .n{display:flex;flex-wrap:wrap;align-content:center;align-items:baseline;justify-content:center;font-size:30px;font-weight:600}
-.bigrings .ring .n b{font-weight:600}
-.bigrings .ring .n small{font-size:14px;color:var(--t3);margin-left:1px}
-.bigrings .l{font-size:15px;font-weight:600;text-align:center}
-.bigrings .rs{justify-content:center;font-size:12px}
-.bigrings .rs .sf{font-size:10px}
-.est{display:flex;justify-content:space-between;gap:10px;margin-top:26px;padding-top:18px;border-top:.5px solid var(--rule);font-size:13px;color:var(--t3);direction:ltr}
-.est b{font:600 15px/1 var(--rounded);color:var(--t1);font-variant-numeric:tabular-nums;direction:ltr;unicode-bidi:isolate}
-html[lang=fa] .est{direction:rtl}
 html[lang=fa] .node [dir=rtl]{font-family:var(--sans);letter-spacing:0}
 html[lang=fa] .node .ses.fa div{font:400 12px/1.4 var(--sans);height:auto;min-height:26px;padding-block:5px;white-space:normal}
 .badge-demo{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:30px;direction:ltr}
 .badge-demo .mb{position:relative;height:34px;border-radius:12px;padding:0 6px;gap:2px;background:rgb(30 30 34/.6)}
-.lamp{display:flex;align-items:center;justify-content:center;margin-top:24px}
-.lamp .bc{width:96px;height:96px;color:var(--t1)}
 
 /* ───────────────────────── the proxy ───────────────────────── */
 .flow{position:relative;margin-top:64px;padding:48px 40px 40px;direction:ltr}
@@ -1127,7 +1098,6 @@ html[dir=rtl] .wn-big:hover .wn-go em{transform:scaleX(-1) translateX(3px)}
    (whose agents are listed), and CSS does the rest. Reduce Motion (and
    ?motion=calm, .calm) shows it filled and still. Monogram colours are
    AccountPalette's dark tones (src/DesignSystem.swift): Lagoon, then Iris. */
-.ac{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:48px;align-items:center;margin-top:64px;padding:44px}
 .ac [data-slot="0"],.ac [data-acct="0"]{--ac:#3cc8d6;--ac2:#1c97a6;--acg:rgb(60 200 214/.10)}
 .ac [data-slot="1"],.ac [data-acct="1"]{--ac:#9c8dff;--ac2:#6a57ec;--acg:rgb(156 141 255/.11)}
 .ac-l{min-width:0}
@@ -1225,24 +1195,10 @@ html[dir=rtl] .wn-big:hover .wn-go em{transform:scaleX(-1) translateX(3px)}
 .ac-seg button{height:24px;padding:0 10px;border-radius:6px;background:none;box-shadow:none}
 .ac-sf{padding:2px 0 9px;font-size:11px;line-height:1.45;color:var(--t3)}
 .ac.calm .ac-pop,.ac.calm .ac-pop *,.ac.calm .ac-card,.ac.calm .ac-mt *{transition:none!important}
-.ac .appl{margin-top:0}
 /* the three ways in */
-.ac-how{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:14px}
-.ac-st{padding:26px 26px 28px}
-.ac-st .ac-n{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;font:600 12px/1 var(--mono);color:var(--t2);box-shadow:inset 0 0 0 .5px rgb(255 255 255/.24)}
-.ac-st b{display:block;margin-top:18px;font:600 17px/1.3 var(--display);letter-spacing:-.01em}
-.ac-st p{margin-top:8px;font-size:14px;line-height:1.55;color:var(--t2)}
-.ac-st code{color:var(--t1)}
-html[lang=fa] .ac-st b{letter-spacing:0;line-height:1.5}
-html[lang=fa] .ac-st p{line-height:1.85}
-html[lang=fa] .ac-st .ac-n{font-family:var(--sans);font-size:13px}
-@media (max-width:1100px){.ac{grid-template-columns:1fr;gap:36px;padding:34px}.ac-l{width:100%;max-width:660px;margin-inline:auto}}
 @media (hover:none){.ac-l .small{display:none}}
 @media (max-width:700px){
-  .ac{padding:22px 14px}
-  .ac .appl{padding-inline:8px}
   .ac-row{grid-template-columns:1fr}
-  .ac-how{grid-template-columns:1fr}
   .ac-sr{flex-direction:column;align-items:flex-start;gap:8px}
 }
 @media (prefers-reduced-motion:reduce){
@@ -1354,3 +1310,101 @@ html[lang=fa] .spd-st em{right:auto;left:16px;font-family:var(--sans);font-size:
 .spd.calm *{transition:none!important;animation:none!important}
 @media (max-width:980px){.spd-p{grid-template-columns:repeat(2,minmax(0,1fr))}.spd-x{font-size:72px}}
 @media (max-width:560px){.spd{padding:24px 18px}.spd-tabs button{min-width:0;padding:0 13px}.spd-x{font-size:60px}.spd-st b{font-size:22px}}
+
+/* ═════════ everyday: the feature set ═════════
+   Four tiles. Each is one small live mark over a title and one line: the
+   feature, not its whole UI. .vis is set while the set is on screen. */
+.fs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-top:52px}
+.fs-t{display:flex;flex-direction:column;padding:12px 12px 24px;transition:transform .6s var(--spring),box-shadow .5s var(--ease)}
+.fs-t:hover{transform:translateY(-3px);box-shadow:inset 0 0 0 .5px rgb(255 255 255/.16),inset 0 1px 0 rgb(255 255 255/.08),0 24px 48px -28px rgb(0 0 0/.9)}
+.fs-t h3{margin:22px 12px 0;font-size:18px}
+.fs-t p{margin:8px 12px 0;font-size:14px;line-height:1.55;color:var(--t2)}
+.fs-t code{color:var(--t1)}
+html[lang=fa] .fs-t h3{letter-spacing:0;line-height:1.5}
+html[lang=fa] .fs-t p{line-height:1.85}
+.fs-tag{align-self:flex-start;margin:16px 12px 0;padding:6px 11px;border-radius:999px;background:rgb(255 255 255/.05);box-shadow:inset 0 0 0 .5px rgb(255 255 255/.08);font-size:12px;color:var(--t3);white-space:nowrap}
+.fs-tag b{font:600 12.5px/1 var(--rounded);color:var(--t1);font-variant-numeric:tabular-nums;margin-inline-end:3px}
+/* the stage every mark sits on */
+.fs-v{position:relative;height:184px;border-radius:20px;display:grid;place-items:center;overflow:hidden;isolation:isolate;
+  background:radial-gradient(80% 70% at 50% 0%,rgb(255 255 255/.07),transparent 70%),rgb(0 0 0/.22);box-shadow:inset 0 0 0 .5px rgb(255 255 255/.07)}
+/* real plan limits */
+.fs-rings{grid-auto-flow:column;gap:18px;place-content:center}
+.fs-r{display:flex;flex-direction:column;align-items:center;gap:10px;font-size:12px;font-weight:500;color:var(--t2)}
+.fs-r .ring{width:62px;height:62px}
+.fs-r .ring .n{display:flex;align-items:baseline;justify-content:center;align-content:center;flex-wrap:wrap;font:600 17px/1 var(--rounded);color:var(--t1)}
+.fs-r .ring .n small{font-size:9px;color:var(--t3);margin-left:1px}
+/* awake */
+.fs-awake{grid-template-rows:auto auto auto;gap:12px;place-content:center;justify-items:center}
+.fs-awake .bc{width:64px;height:64px;color:var(--t1)}
+.fs-seg{position:relative;display:flex;padding:3px;border-radius:10px;background:rgb(255 255 255/.06);box-shadow:inset 0 0 0 .5px rgb(255 255 255/.08)}
+.fs-seg i{position:relative;z-index:1;display:grid;place-items:center;width:32px;height:24px;font-size:13px;color:var(--t3);cursor:pointer;transition:color .35s var(--ease)}
+.fs-seg i.on{color:var(--t1)}
+.fs-seg .th{position:absolute;z-index:0;top:3px;left:3px;width:32px;height:24px;border-radius:7px;background:rgb(255 255 255/.14);box-shadow:0 1px 4px rgb(0 0 0/.3);transform:translateX(64px);transition:transform .55s var(--spring)}
+.fs-aw{display:grid;font-size:12px;font-weight:500;color:var(--t2)}
+.fs-aw>span{grid-area:1/1;text-align:center;opacity:0;transform:translateY(4px);transition:opacity .35s var(--ease),transform .5s var(--spring)}
+.fs-aw>span.on{opacity:1;transform:none}
+/* compose */
+.fs-cmp{display:block;padding:0}
+.fs-cmp::after{content:"";position:absolute;inset:auto 0 0;height:36px;background:linear-gradient(0deg,rgb(10 10 12/.9),transparent);pointer-events:none}
+.fs-row{position:absolute;left:14px;right:14px;top:6px;height:32px;display:flex;align-items:center;gap:9px;padding:0 10px;border-radius:9px;font-size:12.5px;font-weight:500;color:var(--t1);
+  transition:transform .7s var(--spring),opacity .35s var(--ease),background .35s var(--ease),box-shadow .35s var(--ease)}
+.fs-row .h{font-size:11px;color:rgb(255 255 255/.22)}
+.fs-row .i{font-size:13px;color:var(--t2);width:16px;display:grid;place-items:center}
+.fs-row .t{flex:1;transition:opacity .35s}
+.fs-row.off .t,.fs-row.off .i{opacity:.38}
+.fs-row.lift{z-index:2;background:rgb(44 44 50/.96);box-shadow:inset 0 0 0 .5px rgb(255 255 255/.14),0 10px 24px -8px rgb(0 0 0/.8)}
+.fs-sw{position:relative;width:26px;height:15px;border-radius:8px;background:var(--green);transition:background .35s var(--ease)}
+.fs-sw i{position:absolute;top:2px;left:13px;width:11px;height:11px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgb(0 0 0/.3);transition:left .45s var(--spring)}
+.fs-row.off .fs-sw{background:rgb(255 255 255/.16)}.fs-row.off .fs-sw i{left:2px}
+/* rings or bars */
+.fs-sty{grid-template-rows:auto 1fr;gap:12px;padding:16px 16px 14px;place-items:stretch}
+.fs-tg{position:relative;justify-self:center;display:grid;grid-template-columns:1fr 1fr;padding:2px;border-radius:8px;background:rgb(255 255 255/.06);font-size:11.5px;font-weight:500}
+.fs-tg span{position:relative;z-index:1;padding:4px 13px;text-align:center;color:var(--t3);transition:color .35s var(--ease)}
+.fs-tg span.on{color:#111}
+.fs-tg .th{position:absolute;z-index:0;top:2px;bottom:2px;left:2px;width:calc(50% - 2px);border-radius:6px;background:rgb(255 255 255/.92);transition:transform .55s var(--spring)}
+.fs-lay{display:grid;align-items:center}
+.fs-rg,.fs-br{grid-area:1/1;opacity:0;transform:scale(.96);transition:opacity .45s var(--ease),transform .7s var(--spring)}
+.fs-rg.on,.fs-br.on{opacity:1;transform:none}
+.fs-rg{display:flex;justify-content:center;gap:16px}
+.fs-rg>div{display:grid;justify-items:center;gap:4px;font-size:10.5px;color:var(--t3)}
+.fs-rg .ring{width:44px;height:44px}
+.fs-rg .arc{transition:stroke-dashoffset 1s var(--ease)}
+.fs-rg b,.fs-br b{font:600 13px/1 var(--rounded);color:var(--t1);font-variant-numeric:tabular-nums}
+.fs-rg small,.fs-br small{font-size:8.5px;color:var(--t3);margin-left:1px}
+.fs-br{display:grid;gap:9px;padding:0 6px}
+.fs-br>div{display:grid;grid-template-columns:1fr auto;row-gap:5px;font-size:11px;color:var(--t2)}
+.fs-br i{grid-column:1/-1;height:5px;border-radius:3px;background:rgb(255 255 255/.12);overflow:hidden}
+.fs-br u{display:block;height:100%;width:0;border-radius:3px;background:rgb(255 255 255/.92);transition:width 1s var(--ease) .1s}
+.fs-br.on u{width:calc(var(--f) * 1%)}
+.fs.calm *{transition:none!important}
+@media (max-width:1100px){.fs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:620px){.fs{grid-template-columns:1fr}}
+
+/* ═════════ accounts: one card, one screen ═════════
+   The words, four one-line features, the two pickers and the three ways in
+   share the left column; the real popover, open under its menu bar item,
+   fills the right. Sized to fit one desktop screen (data-fit on the section
+   catches the rest). */
+.ac{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.22fr);gap:44px;align-items:center;padding:40px 40px 34px}
+.ac::before{content:"";position:absolute;inset:-30% auto auto -20%;width:70%;height:90%;z-index:-1;pointer-events:none;
+  background:radial-gradient(closest-side,rgb(60 200 214/.07),transparent),radial-gradient(closest-side at 70% 70%,rgb(156 141 255/.06),transparent)}
+.ac-tx{display:flex;flex-direction:column;min-width:0}
+.ac-tx h2{margin-top:16px;font-size:clamp(34px,3.5vw,50px)}
+.ac-ld{margin-top:14px;font-size:16px;line-height:1.55;color:var(--t2);max-width:440px}
+.ac-fl{list-style:none;margin:22px 0 0;padding:0;display:grid;gap:2px}
+.ac-fl li{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:.5px solid rgb(255 255 255/.06)}
+.ac-fl li:first-child{border-top:0}
+.ac-fl li>i{flex:none;display:grid;place-items:center;width:30px;height:30px;border-radius:9px;background:rgb(255 255 255/.06);box-shadow:inset 0 0 0 .5px rgb(255 255 255/.08);color:var(--t1);font-size:15px}
+.ac-fl div{display:flex;flex-direction:column;gap:1px;min-width:0}
+.ac-fl b{font-size:14px;font-weight:600;color:var(--t1)}
+.ac-fl span{font-size:13px;line-height:1.4;color:var(--t3)}
+.ac-tx .ac-set{margin-top:18px}
+.ac-how{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:16px;font-size:12.5px;color:var(--t3)}
+.ac-how span{display:inline-flex;align-items:center;gap:7px}
+.ac-how i{display:grid;place-items:center;width:18px;height:18px;border-radius:50%;font:600 10px/1 var(--mono);font-style:normal;color:var(--t2);box-shadow:inset 0 0 0 .5px rgb(255 255 255/.24)}
+html[lang=fa] .ac-how i{font-family:var(--sans);font-size:11px}
+html[lang=fa] .ac-ld{line-height:1.85}
+html[lang=fa] .ac-fl b{letter-spacing:0}
+.ac-l .small{margin-top:12px}
+@media (max-width:1100px){.ac{grid-template-columns:1fr;gap:32px;padding:32px}.ac-l{width:100%;max-width:660px;margin-inline:auto}.ac-ld{max-width:none}}
+@media (max-width:700px){.ac{padding:22px 14px}}

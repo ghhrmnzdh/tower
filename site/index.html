@@ -244,51 +244,28 @@
 </section>
 
 <!-- ═════════════ accounts ═════════════ -->
-<section id="accounts">
+<section id="accounts" data-fit>
   <div class="wrap">
-    <div class="head c"><span class="kicker rv"><i data-sf="people"></i>Accounts</span>
-      <h2 class="rv d1">Every account.<br><span class="dim">One tower.</span></h2>
-      <p class="lede rv d2">A Max plan of your own and a Team plan at work? Each gets a card with its limits, and each agent wears its account's mark. With one account, nothing changes and there is nothing to set up.</p></div>
-    <div class="card ac rv d2" id="accts" data-lims="week" data-mb="week">
-      <div class="ac-l">
-        <div class="ac-stage" id="acStage" dir="ltr" lang="en"></div>
+    <div class="card ac rv" id="accts" data-lims="week" data-mb="week">
+      <div class="ac-tx">
+        <span class="kicker"><i data-sf="people"></i>Accounts</span>
+        <h2>Every account.<br><span class="dim">One tower.</span></h2>
+        <p class="ac-ld">A Max plan of your own, a Team plan at work. Each gets a card with its limits, and each agent wears its account's mark.</p>
+        <ul class="ac-fl"><li><i data-sf="gauge"></i><div><b>Week first</b><span>Add Session or Fable in Settings.</span></div></li><li><i data-sf="radio"></i><div><b>Click a card</b><span>Only that account's agents stay listed.</span></div></li><li><i data-sf="bars"></i><div><b>Both in the menu bar</b><span>Yellow, then red, at your thresholds.</span></div></li><li><i data-sf="shieldline"></i><div><b>Every account guarded</b><span>None left out, and no token is read.</span></div></li></ul>
         <div class="ac-set" dir="ltr" lang="en">
           <div class="ac-sr"><span class="ac-sl">Cards show</span><span class="ac-tg" role="group" aria-label="Limits on the cards"><button type="button" data-lim="session" aria-pressed="false">Session</button><button type="button" data-lim="week" aria-pressed="true">Week</button><button type="button" data-lim="fable" aria-pressed="false">Fable</button></span></div>
           <div class="ac-sr"><span class="ac-sl">Menu bar shows</span><span class="ac-tg ac-seg" role="group" aria-label="What the menu bar shows"><button type="button" data-mbv="off" aria-pressed="false">Icon only</button><button type="button" data-mbv="session" aria-pressed="false">Session</button><button type="button" data-mbv="week" aria-pressed="true">Week</button><button type="button" data-mbv="auto" aria-pressed="false">Closest</button></span></div>
           <p class="ac-sf">A limit a plan doesn't have is left out. Max plans have no session window.</p>
         </div>
+        <div class="ac-how"><span><i>1</i>One account: as before</span><span><i>2</i>Add one in Settings</span><span><i>3</i>Or Tower finds it</span></div>
+      </div>
+      <div class="ac-l">
+        <div class="ac-stage" id="acStage" dir="ltr" lang="en"></div>
         <p class="small">Click a card to see only its agents. Double-click a name to rename it.</p>
       </div>
-      <div class="appl">
-        <div><i data-sf="gauge"></i><div><b>Week first, the rest if you want it</b><span>Cards show each account's weekly limit from its own <code>/usage</code>. Add Session or Fable in Settings. With the guard on or off.</span></div></div>
-        <div><i data-sf="radio"></i><div><b>Click a card, see its agents</b><span>Every agent wears its account's monogram. Click a card to list only that account's agents. Click again for all of them.</span></div></div>
-        <div><i data-sf="bars"></i><div><b>Both accounts, in the menu bar</b><span>Beside the radar, each account's mark and its weekly percent, turning yellow, then red, at your thresholds. Or the session, the closest limit, or the icon alone.</span></div></div>
-        <div><i data-sf="shieldline"></i><div><b>Every account, guarded</b><span>Routing and hooks cover every account Tower knows. None is left unguarded, and none of their tokens is read.</span></div></div>
-      </div>
-    </div>
-    <div class="ac-how">
-      <div class="card ac-st rv"><span class="ac-n">1</span><b>One account? Nothing changes</b><p>Tower works exactly as before. No card strip, no setup, nothing new to learn.</p></div>
-      <div class="card ac-st rv d1"><span class="ac-n">2</span><b>Add another in one step</b><p>Settings, Accounts, Add account. Name it and sign in. It is guarded from that moment.</p></div>
-      <div class="card ac-st rv d2"><span class="ac-n">3</span><b>Or Tower finds it</b><p>Already run a second login, from a shell alias that sets <code>CLAUDE_CONFIG_DIR</code> or a <code>~/.claude-*</code> folder? It appears on its own, named from its login.</p></div>
     </div>
   </div>
 </section>
-<!-- ═════════════ make it yours ═════════════ -->
-<section id="yours">
-  <div class="wrap">
-    <div class="custom">
-      <div>
-        <div class="head"><span class="kicker rv"><i data-sf="slider"></i>Make it yours</span>
-          <h2 class="rv d1">Compose your popover.</h2>
-          <p class="lede rv d2">Show the sections you glance at, in the order you want them. Rings or slim bars for your limits. Comfortable or compact. Add Claude Desktop and the web as one-click launchers. Try it.</p></div>
-        <div class="rv d3" id="customList" style="margin-top:34px"></div>
-        <p class="small rv d4">Right-click any section in the real popover to hide it on the spot.</p>
-      </div>
-      <div class="cpv rv d2" id="custom"><div id="customPv"></div></div>
-    </div>
-  </div>
-</section>
-
 <!-- ═════════════ the guard ═════════════ -->
 <section id="guard">
   <div class="wrap">
@@ -336,18 +313,23 @@
   </div>
 </section>
 
-<!-- ═════════════ usage & the lamp ═════════════ -->
+<!-- ═════════════ everyday: limits, awake, compose, style ═════════════ -->
 <section id="usage">
   <div class="wrap">
-    <div class="head"><span class="kicker rv"><i data-sf="gauge"></i>Usage</span>
-      <h2 class="rv d1">The real number. <span class="dim">And a Mac that stays up.</span></h2></div>
-    <div class="bento">
-      <div class="card c7 rv"><h3>Your plan limits, for real</h3><p>Read from Claude Code's own <code>/usage</code>, for every account you use, while the guard is passing or turned off: never while Claude is being held. Claude signs in; Tower never reads a token. Beside them, a local estimate at API prices, labelled as one.</p>
-        <div class="bigrings" id="bigRings"></div>
-        <div class="est"><span>Today <b>$44</b></span><span>This week <b>$265</b></span><span>On pace for <b>~$301</b></span><span>local estimate · API prices</span></div></div>
-      <div class="card c5 rv d1"><h3>Keep awake, lid closed</h3><p>Hold the Mac awake while agents work, even with the lid shut. No password. It lets go when the work does.</p>
-        <div class="lamp" id="lamp"><span class="bc"></span></div>
-        <div class="stage"><div class="panel pv-ka-demo"><div class="pv-ka" style="padding:10px 14px"><span class="col"><span class="t" id="lampT">Holding awake · lid closed</span><span class="s" id="lampL">Agents keep running even after you close the lid.</span></span><span class="seg"><i class="th"></i><i data-m="0" data-sf="moonzzz"></i><i data-m="1" data-sf="laptop"></i><i data-m="2" data-sf="laptopdown"></i></span></div></div></div></div>
+    <div class="head c"><span class="kicker rv"><i data-sf="slider"></i>Everyday</span>
+      <h2 class="rv d1">Real numbers. <span class="dim">Your way.</span></h2></div>
+    <div class="fs" id="fset">
+      <div class="card fs-t rv"><div class="fs-v fs-rings" id="fsRings" dir="ltr"></div>
+        <h3>Real plan limits</h3><p>From Claude's own <code>/usage</code>, for every account. No token is read.</p>
+        <span class="fs-tag" dir="ltr"><b>$44</b> today · local estimate</span></div>
+      <div class="card fs-t rv d1"><div class="fs-v fs-awake" dir="ltr"><span class="bc" id="fsLamp"></span>
+          <span class="fs-seg"><i class="th"></i><i data-m="0" data-sf="moonzzz"></i><i data-m="1" data-sf="laptop"></i><i data-m="2" class="on" data-sf="laptopdown"></i></span>
+          <span class="fs-aw"><span data-m="0">Sleep allowed</span><span data-m="1">Awake · lid open</span><span data-m="2" class="on">Awake · lid closed</span></span></div>
+        <h3>Awake, lid closed</h3><p>Agents keep working with the lid shut. No password, and it lets go when they finish.</p></div>
+      <div class="card fs-t rv d2"><div class="fs-v fs-cmp" id="fsCompose" dir="ltr"></div>
+        <h3>Compose your popover</h3><p>Only the sections you glance at, in the order you want them.</p></div>
+      <div class="card fs-t rv d3"><div class="fs-v fs-sty" id="fsStyle" dir="ltr"></div>
+        <h3>Rings or bars</h3><p>Your limits as rings, or as slim bars. Your call, in Settings.</p></div>
     </div>
   </div>
 </section>
